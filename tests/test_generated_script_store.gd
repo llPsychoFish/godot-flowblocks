@@ -6,9 +6,11 @@ const TEST_ROOT := "user://m3a_store_tests/"
 const OUTSIDE_PATH := "user://m3a_outside_test.gd"
 
 var _temp_root := TEST_ROOT
+var _rename_call_count := 0
 
 
 func before_each() -> void:
+	_rename_call_count = 0
 	_remove_tree(_temp_root)
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(OUTSIDE_PATH))
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_temp_root))
@@ -158,6 +160,26 @@ func test_user_modified_file_requires_confirmation() -> void:
 	assert_eq(_read_text(path), replacement)
 
 
+func test_header_modified_file_requires_confirmation() -> void:
+	var path := _test_path()
+	var original := _generated_source()
+	Store.write_validated(path, original, false, _temp_root)
+	var edited := original.replace(
+		"# @flowblocks-source: res://scene.tscn::Player",
+		"# @flowblocks-source: res://scene.tscn::Other"
+	)
+	_write_text(path, edited)
+	var info: Dictionary = Store.read(path)
+	assert_true(info["user_modified"])
+	var replacement := _generated_source("extends Node\n\nfunc _ready():\n\tprint('regenerated')\n")
+	var blocked: Dictionary = Store.write_validated(path, replacement, false, _temp_root)
+	assert_true(not blocked["ok"])
+	assert_eq(blocked["error_code"], Store.ERROR_USER_MODIFIED_CONFIRMATION_REQUIRED)
+	assert_true(blocked["needs_confirmation"])
+	assert_eq(_read_text(path), edited)
+	assert_true(not _has_backup_file(path))
+
+
 func test_invalid_generated_source_is_rejected() -> void:
 	var path := _test_path()
 	var result: Dictionary = Store.write_validated(path, "extends Node\n", false, _temp_root)
@@ -255,3 +277,105 @@ func test_write_atomic_replaces_and_cleans_temp() -> void:
 	assert_eq(Store.write_atomic(path, "second"), OK)
 	assert_eq(_read_text(path), "second")
 	assert_true(not FileAccess.file_exists(path + ".tmp"))
+
+
+func test_write_atomic_aborts_when_target_is_directory() -> void:
+	var path := _test_path("directory_target")
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(path))
+	var marker_path := path + "/keep.txt"
+	_write_text(marker_path, "keep")
+	var result: Dictionary = Store.write_atomic_detailed(path, "replacement")
+	assert_true(not result["ok"])
+	assert_eq(result["error_code"], Store.ERROR_READ_EXISTING_FAILED)
+	assert_true(DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(path)))
+	assert_eq(_read_text(marker_path), "keep")
+	assert_true(not FileAccess.file_exists(path + ".tmp"))
+
+
+func test_write_validated_temp_write_failure_preserves_original() -> void:
+	var path := _test_path()
+	var original := _generated_source()
+	Store.write_validated(path, original, false, _temp_root)
+	var temp_path := path + ".tmp"
+	_write_text(temp_path + "/blocker.txt", "block")
+	var replacement := _generated_source(
+		"extends Node\n\nfunc _ready():\n\tprint('regenerated')\n"
+	)
+	var result: Dictionary = Store.write_validated(path, replacement, false, _temp_root)
+	assert_true(not result["ok"])
+	assert_eq(result["error_code"], Store.ERROR_TEMP_WRITE_FAILED)
+	assert_eq(_read_text(path), original)
+	assert_true(DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(temp_path)))
+
+
+func test_write_atomic_fallback_succeeds_and_cleans_rollback() -> void:
+	var path := _test_path("fallback_success.gd")
+	assert_eq(Store.write_atomic(path, "old"), OK)
+	var result: Dictionary = Store._write_atomic_with_rename(
+		path, "new", Callable(self, "_rename_fail_first_only")
+	)
+	assert_true(result["ok"], result["error"])
+	assert_eq(_read_text(path), "new")
+	assert_true(not FileAccess.file_exists(path + ".tmp"))
+	assert_true(not _has_rollback_file(path))
+
+
+func test_write_atomic_fallback_restores_original_on_failure() -> void:
+	var path := _test_path("fallback_restore.gd")
+	assert_eq(Store.write_atomic(path, "old"), OK)
+	var result: Dictionary = Store._write_atomic_with_rename(
+		path, "new", Callable(self, "_rename_fail_restore_succeeds")
+	)
+	assert_true(not result["ok"])
+	assert_eq(result["error_code"], Store.ERROR_REPLACEMENT_FAILED_RESTORED)
+	assert_true(result["restored"])
+	assert_true(result["error_value"] != OK)
+	assert_eq(_read_text(path), "old")
+	assert_true(not FileAccess.file_exists(path + ".tmp"))
+	assert_true(not _has_rollback_file(path))
+
+
+func test_write_atomic_fallback_reports_restore_failure() -> void:
+	var path := _test_path("fallback_restore_failed.gd")
+	assert_eq(Store.write_atomic(path, "old"), OK)
+	var result: Dictionary = Store._write_atomic_with_rename(
+		path, "new", Callable(self, "_rename_fail_restore_fails")
+	)
+	assert_true(not result["ok"])
+	assert_eq(result["error_code"], Store.ERROR_REPLACEMENT_FAILED_RESTORE_FAILED)
+	assert_true(not result["restored"])
+	assert_true(result["rollback_path"] != "")
+	assert_true(FileAccess.file_exists(result["rollback_path"]))
+	assert_eq(_read_text(result["rollback_path"]), "old")
+	assert_true(not FileAccess.file_exists(path + ".tmp"))
+
+
+func _rename_fail_first_only(from_absolute: String, to_absolute: String) -> int:
+	_rename_call_count += 1
+	if _rename_call_count == 1:
+		return ERR_FILE_CANT_WRITE
+	return DirAccess.rename_absolute(from_absolute, to_absolute)
+
+
+func _rename_fail_restore_succeeds(from_absolute: String, to_absolute: String) -> int:
+	_rename_call_count += 1
+	if _rename_call_count == 1 or _rename_call_count == 3:
+		return ERR_FILE_CANT_WRITE
+	return DirAccess.rename_absolute(from_absolute, to_absolute)
+
+
+func _rename_fail_restore_fails(from_absolute: String, to_absolute: String) -> int:
+	_rename_call_count += 1
+	if _rename_call_count == 2:
+		return DirAccess.rename_absolute(from_absolute, to_absolute)
+	return ERR_FILE_CANT_WRITE
+
+
+func _has_rollback_file(path: String) -> bool:
+	var dir := DirAccess.open(path.get_base_dir())
+	if dir == null:
+		return false
+	for entry in dir.get_files():
+		if entry.begins_with(path.get_file() + ".rollback"):
+			return true
+	return false

@@ -185,10 +185,21 @@ Editor success does not prove exported-game success.
 Phase 3A is implemented in the working tree without changing `BlockCode` or
 runtime script application:
 
-- `generated_script_identity.gd`: header, source ID, body hash, detection,
-  chain inspection, deterministic path generation, managed-path check.
-- `generated_script_store.gd`: ownership checks, user-edit confirmation gate,
-  backup, atomic write, restore, and safe generated-file removal.
+- `generated_script_identity.gd`: header, source ID, body hash, whole-header
+  integrity hash, detection, chain inspection, deterministic collision-safe
+  path generation, managed-path check.
+- `generated_script_store.gd`: ownership checks, user-edit confirmation gate
+  (body or header edits), backup, verified atomic write with rollback
+  reporting, restore, and safe generated-file removal.
+- Review follow-up: `write_atomic()` aborts if the existing file cannot be
+  read, checks temporary write/flush results, uses a rename-based rollback
+  path instead of deleting the original, and reports read, temporary-write,
+  replacement, restored, and restore-failed outcomes distinctly. Every
+  generated filename includes a 12-hex hash of the full scene/node source ID,
+  so case-insensitive filesystems cannot collide. Header metadata is covered
+  by `@flowblocks-header-sha256`; editing source ID or hash metadata marks
+  the file `user_modified` and requires confirmation. SHA-256 fields must be
+  64 lowercase hex characters.
 - `BlockScriptSerialization`: optional metadata fields and helpers with
   backward-compatible defaults.
 - `CURRENT_DATA_VERSION` remains `0`. Bumping it now would mark saved scenes
@@ -360,20 +371,27 @@ Proposed generated header:
 # @flowblocks-generated v1
 # @flowblocks-source: res://levels/level_1.tscn::Player/Hitbox
 # @flowblocks-body-sha256: <sha256 of generated body>
+# @flowblocks-header-sha256: <sha256 of version, source ID, and body hash>
 ```
 
 - The marker identifies FlowBlocks output.
 - `@flowblocks-source` identifies the scene and node path.
-- The body hash detects manual edits to generated files.
+- The body hash detects manual edits to the generated body.
+- The header hash protects the identity metadata (`version`, source ID, and
+  body hash). Changing header metadata counts as a manual edit and requires
+  confirmation, like a body edit.
+- Both SHA-256 fields must be 64 lowercase hex characters. Malformed hash
+  metadata makes the header invalid.
 - `String.sha256_text()` is available in Godot 4.4. [Verified]
-- The body starts after the header. Hash calculation excludes the header
-  itself, so the hash line does not create a recursive hash.
+- The body starts after the header. Body hash calculation excludes the header
+  itself, so the hash line does not create a recursive hash. Header hash
+  calculation covers the header metadata only.
 
 Detection:
 
 1. Check `source_code` starts with the marker and a supported version.
-2. Parse the header.
-3. Compute the body hash and compare it with the header hash.
+2. Parse the header, including SHA-256 format validation.
+3. Compute the body hash and header hash and compare both with the header.
 4. Walk the script base chain with `get_base_script()` to find an existing
    generated script.
 
@@ -407,14 +425,18 @@ Example:
 ```text
 Scene: res://levels/level_1.tscn
 Node:  Player/Hitbox
-File:  res://generated/flowblocks/levels/level_1/Player__Hitbox_blocks.gd
+File:  res://generated/flowblocks/levels/level_1/Player__Hitbox_<12-hex-hash>_blocks.gd
 ```
 
 Rules:
 
 - Use the node path relative to the edited scene root.
 - Replace `/` with `__`; replace characters outside `[A-Za-z0-9_-]` with `_`.
-- Add a short hash suffix if two sanitized node paths collide.
+- Always append a deterministic 12-hex hash of the full source ID
+  (`scene_path::node_path`) before `_blocks.gd`. This prevents sanitized-name
+  collisions and case-insensitive filesystem collisions, such as `Player` and
+  `player`, on Windows. Hashing the full source ID also separates scenes
+  whose paths differ only by case.
 - The scene path plus relative node path gives each enabled node a unique
   identity in the project.
 - If the scene is unsaved (`scene_file_path == ""`), refuse file generation
@@ -455,7 +477,7 @@ their generated path is still empty. Old resources with empty path and version
 | File missing | Regenerate from block data after validation; if valid write; if invalid report and keep current script | Log clear error; keep current working script; use validated inline snapshot only as last-resort recovery |
 | File renamed/moved | Expected path is missing; try regenerate. Never guess a random file belongs to this node unless marker/source ID match | Same as missing; do not overwrite or attach an unrelated script |
 | Header missing at expected path | Treat as handwritten collision; refuse overwrite | Do not apply; report error |
-| Body hash mismatch | User edited generated file; create timestamped `.bak`, warn, then regenerate after validation | Log warning; prefer current attached script; recover only after validation |
+| Body or header hash mismatch | User edited generated file; require confirmation, then create timestamped `.bak` and regenerate after validation | Log warning; prefer current attached script; recover only after validation |
 | Invalid GDScript | Never write or apply; keep previous valid file and script | Do not load/apply; log error |
 | Stale inline snapshot | Do not trust over current block data in editor | Last-resort only after validation |
 | Old version `0` scene | Do not write on load; lazy migrate on edit/save | Use legacy runtime path |
@@ -467,14 +489,19 @@ their generated path is still empty. Old resources with empty path and version
 1. If target exists and has no generated marker -> return collision error.
 2. If target exists with marker and stored body hash matches -> safe
    regeneration.
-3. If target exists with marker and body hash does not match -> **do not
-   overwrite by default**. Return `UserModifiedConfirmationRequired` with
-   `needs_confirmation = true`. The file stays intact. Only after the caller
-   gets explicit user confirmation does the store create a timestamped backup
-   and write the new validated content.
-4. Always write to a temporary file in the same directory and rename over the
-   target. On any failure, keep the old file intact. [Verified on Linux 4.4;
-   Windows 4.6 behavior needs tests.]
+3. If target exists with marker and body or header hash does not match ->
+   **do not overwrite by default**. Return `UserModifiedConfirmationRequired`
+   with `needs_confirmation = true`. The file stays intact. Only after the
+   caller gets explicit user confirmation does the store create a timestamped
+   backup and write the new validated content.
+4. If an existing target cannot be read, abort before writing. Write to a
+   temporary file in the same directory, check write/flush results, and
+   rename over the target. If rename replacement is unavailable, move the
+   old file to a rollback sibling, retry, and restore the old file on
+   failure. Report read, temporary-write, replacement, restored, and
+   restore-failed outcomes distinctly. Keep any rollback file if restoration
+   fails and report its path. [Verified on Linux 4.4; fallback paths tested
+   with injected rename failures; Windows 4.6 behavior needs tests.]
 5. `restore_previous()` restores old content or removes a newly created file
    for transactional rollback.
 
@@ -1188,17 +1215,17 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 
 ### Phase 3A — Generated script identity and file ownership
 
-- [ ] Generated header includes marker, format version, source ID, and body
-      hash.
-- [ ] Identity parser detects generated vs handwritten sources.
-- [ ] Base-chain walk detects existing generated scripts and prevents repeated
+- [x] Generated header includes marker, format version, source ID, body
+      hash, and header hash.
+- [x] Identity parser detects generated vs handwritten sources.
+- [x] Base-chain walk detects existing generated scripts and prevents repeated
       wrapping.
-- [ ] Path generation is deterministic, collision-safe, and rejects unsaved
-      scenes.
-- [ ] Store refuses to overwrite files without the generated marker.
-- [ ] User-edited generated files are backed up before replacement.
-- [ ] Atomic write failure leaves the old file intact.
-- [ ] Missing/corrupted file policy is tested.
+- [x] Path generation is deterministic, collision-safe across case-insensitive
+      filesystems, and rejects unsaved scenes.
+- [x] Store refuses to overwrite files without the generated marker.
+- [x] User-edited generated files are backed up before replacement.
+- [x] Atomic write failure leaves the old file intact.
+- [x] Missing/corrupted file policy is tested.
 - [x] `BlockScriptSerialization` loads old resources with empty metadata and
       version 0.
 - [x] User-modified generated files require confirmation; backup occurs only
@@ -1368,7 +1395,9 @@ Headless probes on Godot 4.4.stable.official.4c311cbee:
 This document is a plan. During Phase 3A implementation, new files were added
 under `addons/block_code/script_coexistence/`, metadata fields were added to
 `addons/block_code/serialization/block_script_serialization.gd`, and new Phase
-3A test files were added under `tests/`. No existing tests were modified,
+3A test files were added under `tests/`. Review fixes added whole-header
+integrity hashing, platform-independent path hash suffixes, hardened verified
+atomic writes, and failure-path tests. No existing tests were modified,
 `BlockCode` and runtime script application were not changed, `project.godot`
-was not changed, and prototypes were not modified. No changes were committed
-or pushed.
+was not changed, and prototypes were not modified. Phase 3A was committed as
+`5f9efe0`; the review fixes are in the working tree.
