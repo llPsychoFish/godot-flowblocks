@@ -1294,7 +1294,8 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 - [x] Editor save uses Generate -> Validate -> Save -> Apply.
 - [x] Editor save commits one UndoRedo action; undo and redo restore the
       generated file, target script, script properties, and serialization
-      metadata together. A failed transaction restores the previous state.
+      metadata together. A failed transaction restores the previous state and
+      leaves no misleading UndoRedo action.
 - [x] Runtime skips script replacement only when the attached generated
       script marker, path, source ID, and body hash match the current source.
 - [x] In USER_EXTENDS_GENERATED, regeneration refreshes the attached

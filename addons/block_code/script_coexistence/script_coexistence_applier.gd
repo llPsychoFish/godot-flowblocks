@@ -320,6 +320,17 @@ static func commit_editor_with_undo(
 		overwrite_user_modified
 	)
 
+	var transaction_result: Dictionary = apply_editor_transaction_state(new_state, old_state)
+	result["transaction_result"] = transaction_result
+	if not bool(transaction_result.get("ok", false)):
+		result["ok"] = false
+		result["error_code"] = "apply_failed"
+		var tx_message := str(
+			transaction_result.get("error", "Could not apply the script transaction.")
+		)
+		result["error_text"] = tx_message
+		result["errors"].append(_error("apply", "apply_failed", tx_message, str(target.name)))
+		return result
 	undo_redo.create_action(
 		"Modify %s's block code script" % target.name,
 		UndoRedo.MERGE_DISABLE,
@@ -331,24 +342,10 @@ static func commit_editor_with_undo(
 	undo_redo.add_undo_method(
 		block_code_node, "apply_coexistence_transaction", old_state, new_state
 	)
-	undo_redo.commit_action()
-	var transaction_result = block_code_node.get_meta(
-		&"_flowblocks_last_transaction_result", {}
-	)
-	if not (transaction_result is Dictionary) or not bool(transaction_result.get("ok", false)):
-		result["ok"] = false
-		result["error_code"] = "apply_failed"
-		var tx_message := "Could not apply the script transaction."
-		if transaction_result is Dictionary:
-			tx_message = str(transaction_result.get("error", tx_message))
-		result["error_text"] = tx_message
-		result["errors"].append(_error("apply", "apply_failed", tx_message, str(target.name)))
-		result["transaction_result"] = transaction_result
-		return result
+	undo_redo.commit_action(false)
 	result["ok"] = true
 	result["applied"] = true
 	result["needs_confirmation"] = false
-	result["transaction_result"] = transaction_result
 	return result
 
 
@@ -505,7 +502,9 @@ static func _script_kind(script) -> String:
 		return "none"
 	if Identity.is_generated_script(script):
 		return "generated"
-	return "user"
+	if Identity.top_generated_script(script) != null:
+		return "user"
+	return "handwritten"
 
 
 static func _apply_transaction_file_state(
@@ -575,21 +574,23 @@ static func _apply_transaction_script_state(target: Node, state: Dictionary) -> 
 		if not _generated_script_matches(target.get_script(), path, source_id, expected_body_hash):
 			return {"ok": false, "error": "Attached generated script does not match the transaction source."}
 		return {"ok": true, "error": ""}
+	if script_kind == "handwritten":
+		var handwritten_script = state.get("script_object")
+		if (
+			handwritten_script == null
+			or Identity.is_generated_script(handwritten_script)
+			or str(handwritten_script.resource_path) != str(state.get("script_path", ""))
+		):
+			return {"ok": false, "error": "The previous handwritten script could not be restored."}
+		target.set_script(handwritten_script)
+		_restore_script_properties(target, properties)
+		return {"ok": true, "error": ""}
 	if script_kind == "user":
 		var user_path := str(state.get("script_path", ""))
 		var refresh_result := _refresh_user_script(
 			target, user_path, path, source, source_id, expected_body_hash
 		)
 		if not bool(refresh_result.get("ok", false)):
-			var fallback_script = state.get("script_object")
-			if (
-				fallback_script != null
-				and not Identity.is_generated_script(fallback_script)
-				and str(fallback_script.resource_path) == user_path
-			):
-				target.set_script(fallback_script)
-				_restore_script_properties(target, properties)
-				return {"ok": true, "error": ""}
 			return refresh_result
 		_restore_script_properties(target, properties)
 		var top_script = target.get_script()

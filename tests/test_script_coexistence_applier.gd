@@ -590,6 +590,48 @@ func test_runtime_user_extends_refreshes_changed_generated_base() -> void:
 	root.free()
 
 
+func test_failed_commit_editor_with_undo_leaves_no_undo_action() -> void:
+	var setup := _setup_user_extends_generated()
+	var root: Node = setup["root"]
+	var target: Node2D = setup["target"]
+	var block_script = setup["block_script"]
+	var block_code = setup["block_code"]
+	var generated_path: String = setup["generated_path"]
+	var user_path: String = setup["user_path"]
+	var initial_source: String = setup["initial_source"]
+	var previous_script = target.get_script()
+	var previous_inline: String = block_script.generated_script
+	var previous_hash: String = block_script.generated_script_body_hash
+	var previous_base: String = block_script.generated_base_script_path
+	var previous_trees = block_script.block_serialization_trees
+	var undo_redo := UndoRedo.new()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(user_path))
+	var failed: Dictionary = Applier.commit_editor_with_undo(
+		block_code,
+		block_script,
+		_ast_list_with_print("ShouldFail"),
+		setup["scene_path"],
+		undo_redo,
+		false,
+		_temp_root,
+		generated_path
+	)
+	assert_false(failed["ok"])
+	assert_eq(failed["error_code"], "apply_failed")
+	assert_false(undo_redo.has_undo())
+	assert_false(undo_redo.undo())
+	assert_eq(_read_text(generated_path), initial_source)
+	assert_eq(target.get_script(), previous_script)
+	assert_eq(target.health, 42)
+	assert_eq(block_script.generated_script, previous_inline)
+	assert_eq(block_script.generated_script_path, generated_path)
+	assert_eq(block_script.generated_script_body_hash, previous_hash)
+	assert_eq(block_script.generated_base_script_path, previous_base)
+	assert_true(block_script.block_serialization_trees == previous_trees)
+	undo_redo.free()
+	root.free()
+
+
 func test_commit_editor_with_undo_restores_full_transaction() -> void:
 	var user_path := _temp_root + "undo_user.gd"
 	_write_text(
