@@ -210,7 +210,9 @@ runtime script application:
   script owned by that ID. When the target exists, it must be a valid,
   unmodified generated file with the same source ID and the exact expected
   current source passed by the transaction. An unrelated, edited, or changed
-  file stays in place.
+  file stays in place. `restore_previous()` and `remove_generated()` also
+  require the target path to be inside the managed root, with an optional
+  `managed_root` parameter for tests.
 - `BlockScriptSerialization`: optional metadata fields and helpers with
   backward-compatible defaults.
 - `CURRENT_DATA_VERSION` remains `0`. Bumping it now would mark saved scenes
@@ -516,10 +518,12 @@ their generated path is still empty. Old resources with empty path and version
    fails and report its path. [Verified on Linux 4.4; fallback paths tested
    with injected rename failures; Windows 4.6 behavior needs tests.]
 5. `restore_previous()` restores old content or removes a newly created file
-   for transactional rollback. Both branches require the expected source ID.
-   A restore validates the previous generated source. An existing target must be
-   a valid, unmodified generated file with the same source ID and the exact
-   expected current source, otherwise rollback refuses to write or delete.
+   for transactional rollback. Both branches require the expected source ID and
+   a path inside the managed root. A restore validates the previous generated
+   source. An existing target must be a valid, unmodified generated file with
+   the same source ID and the exact expected current source, otherwise rollback
+   refuses to write or delete. `remove_generated()` applies the same managed-root
+   check before deleting.
 
 ---
 
@@ -1253,6 +1257,8 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 - [x] `remove_generated()` requires an expected source ID and rejects removal
       when it is missing or does not match, or when the generated file was
       modified (including a header-hash-only edit).
+- [x] `restore_previous()` and `remove_generated()` refuse paths outside the
+      managed generated-script root.
 - [x] No production caller switches to the new store before 3B/3C.
 - [x] `BlockCode`, `MainPanel`, and runtime script application remain unchanged.
 
