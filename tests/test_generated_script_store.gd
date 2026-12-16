@@ -377,6 +377,44 @@ func test_restore_previous_refuses_invalid_previous_source() -> void:
 	assert_eq(_read_text(path), current)
 
 
+func test_restore_previous_rejects_modified_previous_snapshot() -> void:
+	var path := _test_path()
+	var source_id := "res://scene.tscn::Player"
+	var current := _generated_source("extends Node\n\nfunc _ready():\n\tpass\n", source_id)
+	var previous := _generated_source("extends Node\n", source_id)
+	_write_text(path, current)
+
+	var body_edited := previous.replace(
+		"extends Node\n", "extends Node\n\nfunc edited():\n\tpass\n"
+	)
+	assert_true(body_edited != previous)
+	var body_parsed: Dictionary = Identity.parse_header(body_edited)
+	assert_true(body_parsed["valid"])
+	assert_true(not body_parsed["body_hash_matches"])
+	var body_error: Error = Store.restore_previous(
+		path, true, body_edited, source_id, current, _temp_root
+	)
+	assert_eq(body_error, ERR_INVALID_DATA)
+	assert_eq(_read_text(path), current)
+
+	var parsed: Dictionary = Identity.parse_header(previous)
+	var stored_header_hash: String = parsed["stored_header_hash"]
+	var replacement_hash := "0".repeat(64) if stored_header_hash != "0".repeat(64) else "f".repeat(64)
+	var header_edited := previous.replace(
+		"# @flowblocks-header-sha256: %s" % stored_header_hash,
+		"# @flowblocks-header-sha256: %s" % replacement_hash
+	)
+	assert_true(header_edited != previous)
+	var header_parsed: Dictionary = Identity.parse_header(header_edited)
+	assert_true(header_parsed["valid"])
+	assert_true(not header_parsed["header_hash_matches"])
+	var header_error: Error = Store.restore_previous(
+		path, true, header_edited, source_id, current, _temp_root
+	)
+	assert_eq(header_error, ERR_INVALID_DATA)
+	assert_eq(_read_text(path), current)
+
+
 func test_restore_previous_requires_owner_and_current_source() -> void:
 	var path := _test_path()
 	var source_id := "res://scene.tscn::Player"

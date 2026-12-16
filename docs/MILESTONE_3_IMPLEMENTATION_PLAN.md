@@ -207,7 +207,9 @@ runtime script application:
   missing or mismatched owner, or a user-modified generated file.
   `restore_previous()` requires a non-empty expected source ID for both restore
   and delete branches. It validates that `previous_source` is a valid generated
-  script owned by that ID. When the target exists, it must be a valid,
+  script owned by that ID with matching body and header hashes; a modified
+  snapshot is rejected with `ERR_INVALID_DATA`. When the target exists, it must
+  be a valid,
   unmodified generated file with the same source ID and the exact expected
   current source passed by the transaction. An unrelated, edited, or changed
   file stays in place. `restore_previous()` and `remove_generated()` also
@@ -519,11 +521,11 @@ their generated path is still empty. Old resources with empty path and version
    with injected rename failures; Windows 4.6 behavior needs tests.]
 5. `restore_previous()` restores old content or removes a newly created file
    for transactional rollback. Both branches require the expected source ID and
-   a path inside the managed root. A restore validates the previous generated
-   source. An existing target must be a valid, unmodified generated file with
-   the same source ID and the exact expected current source, otherwise rollback
-   refuses to write or delete. `remove_generated()` applies the same managed-root
-   check before deleting.
+   a path inside the managed root. A restore validates that the previous
+   generated source has matching body and header hashes. An existing target must
+   be a valid, unmodified generated file with the same source ID and the exact
+   expected current source, otherwise rollback refuses to write or delete.
+   `remove_generated()` applies the same managed-root check before deleting.
 
 ---
 
@@ -1252,8 +1254,8 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 - [x] User-modified generated files require confirmation; backup occurs only
       after confirmation.
 - [x] `restore_previous()` supports transactional rollback of generated files,
-      validates previous source ownership, and refuses to overwrite or delete
-      unrelated, edited, invalid, or changed files.
+      validates previous source ownership and snapshot hashes, and refuses to
+      overwrite or delete unrelated, edited, invalid, or changed files.
 - [x] `remove_generated()` requires an expected source ID and rejects removal
       when it is missing or does not match, or when the generated file was
       modified (including a header-hash-only edit).

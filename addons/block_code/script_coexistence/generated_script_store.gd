@@ -380,6 +380,8 @@ static func restore_previous(
 		var previous := Identity.parse_header(previous_source)
 		if not previous.is_generated or not previous.valid or not previous.supported:
 			return ERR_FILE_UNRECOGNIZED
+		if not previous.body_hash_matches or not previous.header_hash_matches:
+			return ERR_INVALID_DATA
 		if previous.source_id != expected_source_id:
 			return ERR_INVALID_PARAMETER
 	var current_exists := FileAccess.file_exists(normalized_path)
