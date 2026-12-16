@@ -365,20 +365,35 @@ static func restore_previous(
 	path: String,
 	previous_existed: bool,
 	previous_source: String,
-	expected_source_id: String = "",
+	expected_source_id: String,
+	expected_current_source: String = "",
 ) -> Error:
+	if expected_source_id.is_empty():
+		return ERR_INVALID_PARAMETER
+	if previous_existed:
+		var previous := Identity.parse_header(previous_source)
+		if not previous.is_generated or not previous.valid or not previous.supported:
+			return ERR_FILE_UNRECOGNIZED
+		if previous.source_id != expected_source_id:
+			return ERR_INVALID_PARAMETER
+	var current_exists := FileAccess.file_exists(path)
+	if current_exists:
+		var existing := read(path)
+		if not existing.exists or not existing.is_generated or not existing.valid_header:
+			return ERR_FILE_UNRECOGNIZED
+		if existing.source_id != expected_source_id:
+			return ERR_INVALID_PARAMETER
+		if existing.user_modified:
+			return ERR_INVALID_PARAMETER
+		if (
+			expected_current_source.is_empty()
+			or existing.source != expected_current_source
+		):
+			return ERR_INVALID_PARAMETER
 	if previous_existed:
 		return write_atomic(path, previous_source)
-	if not FileAccess.file_exists(path):
+	if not current_exists:
 		return OK
-	var existing := read(path)
-	if not existing.exists or not existing.is_generated or not existing.valid_header:
-		return ERR_FILE_UNRECOGNIZED
-	if (
-		expected_source_id.is_empty()
-		or existing.source_id != expected_source_id
-	):
-		return ERR_INVALID_PARAMETER
 	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 
@@ -394,6 +409,8 @@ static func remove_generated(
 	var existing := read(path)
 	if not existing.exists or not existing.is_generated or not existing.valid_header:
 		return ERR_FILE_UNRECOGNIZED
+	if existing.user_modified:
+		return ERR_INVALID_PARAMETER
 	if existing.body_hash != expected_hash:
 		return ERR_INVALID_PARAMETER
 	if existing.source_id != expected_source_id:

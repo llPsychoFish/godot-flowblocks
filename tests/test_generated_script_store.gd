@@ -258,42 +258,170 @@ func test_path_outside_managed_root_is_rejected() -> void:
 
 func test_restore_previous_for_rollback() -> void:
 	var path := _test_path()
-	var old_source := _generated_source()
-	var new_source := _generated_source("extends Node\n\nfunc _ready():\n\tprint('v2')\n")
+	var source_id := "res://scene.tscn::Player"
+	var old_source := _generated_source("extends Node\n", source_id)
+	var new_source := _generated_source("extends Node\n\nfunc _ready():\n\tprint('v2')\n", source_id)
 	Store.write_validated(path, old_source, false, _temp_root)
 	Store.write_validated(path, new_source, false, _temp_root)
-	var restore_update_error: Error = Store.restore_previous(path, true, old_source)
+	var restore_update_error: Error = Store.restore_previous(
+		path, true, old_source, source_id, new_source
+	)
 	assert_eq(restore_update_error, OK)
 	assert_eq(_read_text(path), old_source)
+	_write_text(path, new_source)
 	var restore_create_error: Error = Store.restore_previous(
-		path, false, "", "res://scene.tscn::Player"
+		path, false, "", source_id, new_source
 	)
 	assert_eq(restore_create_error, OK)
 	assert_true(not FileAccess.file_exists(path))
+
+
+func test_restore_previous_refuses_handwritten_target() -> void:
+	var path := _test_path()
+	var source_id := "res://scene.tscn::Player"
+	var previous := _generated_source("extends Node\n", source_id)
+	var handwritten := "extends Node\n\nfunc user_code():\n\tpass\n"
+	_write_text(path, handwritten)
+	var restore_error: Error = Store.restore_previous(
+		path, true, previous, source_id, handwritten
+	)
+	assert_true(restore_error != OK)
+	assert_eq(_read_text(path), handwritten)
+	var remove_error: Error = Store.restore_previous(
+		path, false, "", source_id, handwritten
+	)
+	assert_true(remove_error != OK)
+	assert_eq(_read_text(path), handwritten)
+
+
+func test_restore_previous_refuses_other_source_id() -> void:
+	var path := _test_path()
+	var own_source_id := "res://scene.tscn::Player"
+	var previous := _generated_source("extends Node\n", own_source_id)
+	var other_source := _generated_source("extends Node\n", "res://scene.tscn::Other")
+	_write_text(path, other_source)
+	var restore_error: Error = Store.restore_previous(
+		path, true, previous, own_source_id, other_source
+	)
+	assert_true(restore_error != OK)
+	assert_eq(_read_text(path), other_source)
+	var remove_error: Error = Store.restore_previous(
+		path, false, "", own_source_id, other_source
+	)
+	assert_true(remove_error != OK)
+	assert_eq(_read_text(path), other_source)
+
+
+func test_restore_previous_refuses_manually_edited_target() -> void:
+	var path := _test_path()
+	var source_id := "res://scene.tscn::Player"
+	var previous := _generated_source("extends Node\n", source_id)
+	var current := _generated_source("extends Node\n\nfunc _ready():\n\tpass\n", source_id)
+	var edited := current.replace("pass", "print('manual edit')")
+	_write_text(path, edited)
+	var restore_error: Error = Store.restore_previous(
+		path, true, previous, source_id, current
+	)
+	assert_true(restore_error != OK)
+	assert_eq(_read_text(path), edited)
+	var remove_error: Error = Store.restore_previous(
+		path, false, "", source_id, current
+	)
+	assert_true(remove_error != OK)
+	assert_eq(_read_text(path), edited)
+
+
+func test_restore_previous_refuses_changed_valid_target() -> void:
+	var path := _test_path()
+	var source_id := "res://scene.tscn::Player"
+	var previous := _generated_source("extends Node\n", source_id)
+	var expected_current := _generated_source("extends Node\n\nfunc expected():\n\tpass\n", source_id)
+	var changed := _generated_source("extends Node\n\nfunc changed():\n\tpass\n", source_id)
+	_write_text(path, changed)
+	var restore_error: Error = Store.restore_previous(
+		path, true, previous, source_id, expected_current
+	)
+	assert_true(restore_error != OK)
+	assert_eq(_read_text(path), changed)
+	var remove_error: Error = Store.restore_previous(
+		path, false, "", source_id, expected_current
+	)
+	assert_true(remove_error != OK)
+	assert_eq(_read_text(path), changed)
+
+
+func test_restore_previous_refuses_invalid_previous_source() -> void:
+	var path := _test_path()
+	var source_id := "res://scene.tscn::Player"
+	var current := _generated_source("extends Node\n", source_id)
+	_write_text(path, current)
+	var handwritten_previous := "extends Node\n"
+	var restore_error: Error = Store.restore_previous(
+		path, true, handwritten_previous, source_id, current
+	)
+	assert_true(restore_error != OK)
+	assert_eq(_read_text(path), current)
+
+	var other_previous := _generated_source("extends Node\n", "res://scene.tscn::Other")
+	var mismatch_error: Error = Store.restore_previous(
+		path, true, other_previous, source_id, current
+	)
+	assert_true(mismatch_error != OK)
+	assert_eq(_read_text(path), current)
+
+	var invalid_previous := current.replace("# @flowblocks-body-sha256: ", "# bad: ")
+	var invalid_result: Error = Store.restore_previous(
+		path, true, invalid_previous, source_id, current
+	)
+	assert_true(invalid_result != OK)
+	assert_eq(_read_text(path), current)
+
+
+func test_restore_previous_requires_owner_and_current_source() -> void:
+	var path := _test_path()
+	var source_id := "res://scene.tscn::Player"
+	var previous := _generated_source("extends Node\n", source_id)
+	var current := _generated_source("extends Node\n\nfunc _ready():\n\tpass\n", source_id)
+	_write_text(path, current)
+	var missing_owner_error: Error = Store.restore_previous(path, true, previous, "", current)
+	assert_true(missing_owner_error != OK)
+	assert_eq(_read_text(path), current)
+	var missing_owner_delete_error: Error = Store.restore_previous(path, false, "", "", current)
+	assert_true(missing_owner_delete_error != OK)
+	assert_eq(_read_text(path), current)
+	var missing_current_error: Error = Store.restore_previous(path, true, previous, source_id)
+	assert_true(missing_current_error != OK)
+	assert_eq(_read_text(path), current)
+	var missing_current_delete_error: Error = Store.restore_previous(path, false, "", source_id)
+	assert_true(missing_current_delete_error != OK)
+	assert_eq(_read_text(path), current)
+	var handwritten_missing_owner_error: Error = Store.restore_previous(path, false, "", "")
+	assert_true(handwritten_missing_owner_error != OK)
+	assert_eq(_read_text(path), current)
 
 
 func test_restore_previous_does_not_delete_unrelated_files() -> void:
 	var path := _test_path()
 	var own_source_id := "res://scene.tscn::Player"
 	var other_source := _generated_source("extends Node\n", "res://scene.tscn::Other")
-	Store.write_validated(path, other_source, false, _temp_root)
-	var mismatch_error: Error = Store.restore_previous(path, false, "", own_source_id)
+	_write_text(path, other_source)
+	var mismatch_error: Error = Store.restore_previous(
+		path, false, "", own_source_id, other_source
+	)
 	assert_true(mismatch_error != OK)
 	assert_eq(_read_text(path), other_source)
 
 	var handwritten := "extends Node\n"
 	_write_text(path, handwritten)
-	var handwritten_error: Error = Store.restore_previous(path, false, "", own_source_id)
+	var handwritten_error: Error = Store.restore_previous(
+		path, false, "", own_source_id, handwritten
+	)
 	assert_true(handwritten_error != OK)
-	assert_eq(_read_text(path), handwritten)
-
-	var missing_owner_error: Error = Store.restore_previous(path, false, "")
-	assert_true(missing_owner_error != OK)
 	assert_eq(_read_text(path), handwritten)
 
 	var matching := _generated_source("extends Node\n", own_source_id)
 	_write_text(path, matching)
-	assert_eq(Store.restore_previous(path, false, "", own_source_id), OK)
+	assert_eq(Store.restore_previous(path, false, "", own_source_id, matching), OK)
 	assert_true(not FileAccess.file_exists(path))
 
 
@@ -332,6 +460,31 @@ func test_remove_generated_only_with_matching_hash_and_owner() -> void:
 		Store.remove_generated(_test_path("missing.gd"), body_hash, "res://scene.tscn::Player"),
 		OK
 	)
+
+
+func test_remove_generated_rejects_header_hash_only_edit() -> void:
+	var path := _test_path()
+	var source := _generated_source()
+	Store.write_validated(path, source, false, _temp_root)
+	var parsed: Dictionary = Identity.parse_header(source)
+	var body_hash: String = parsed["body_hash"]
+	var stored_header_hash: String = parsed["stored_header_hash"]
+	var replacement_hash := "0".repeat(64) if stored_header_hash != "0".repeat(64) else "f".repeat(64)
+	var edited := source.replace(
+		"# @flowblocks-header-sha256: %s" % stored_header_hash,
+		"# @flowblocks-header-sha256: %s" % replacement_hash
+	)
+	assert_true(edited != source)
+	_write_text(path, edited)
+	var info: Dictionary = Store.read(path)
+	assert_true(info["body_hash"] == body_hash)
+	assert_true(info["source_id"] == "res://scene.tscn::Player")
+	assert_true(info["user_modified"])
+	var remove_error: Error = Store.remove_generated(
+		path, body_hash, "res://scene.tscn::Player"
+	)
+	assert_true(remove_error != OK)
+	assert_eq(_read_text(path), edited)
 
 
 func test_backup_paths_are_unique() -> void:

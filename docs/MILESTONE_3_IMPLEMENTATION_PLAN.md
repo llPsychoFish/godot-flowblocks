@@ -204,9 +204,12 @@ runtime script application:
   generated file's source ID differs from the incoming source ID, with error
   code `SourceIdMismatch`. It creates no backup and does not modify the file.
   `remove_generated()` requires a non-empty expected source ID and rejects a
-  mismatch or missing ownership value. `restore_previous()` deletes a newly
-  created file only when it is a valid generated file with the expected
-  source ID; an unrelated or changed
+  missing or mismatched owner, or a user-modified generated file.
+  `restore_previous()` requires a non-empty expected source ID for both restore
+  and delete branches. It validates that `previous_source` is a valid generated
+  script owned by that ID. When the target exists, it must be a valid,
+  unmodified generated file with the same source ID and the exact expected
+  current source passed by the transaction. An unrelated, edited, or changed
   file stays in place.
 - `BlockScriptSerialization`: optional metadata fields and helpers with
   backward-compatible defaults.
@@ -513,8 +516,10 @@ their generated path is still empty. Old resources with empty path and version
    fails and report its path. [Verified on Linux 4.4; fallback paths tested
    with injected rename failures; Windows 4.6 behavior needs tests.]
 5. `restore_previous()` restores old content or removes a newly created file
-   for transactional rollback. It removes a new file only when it is a valid
-   generated file with the expected source ID.
+   for transactional rollback. Both branches require the expected source ID.
+   A restore validates the previous generated source. An existing target must be
+   a valid, unmodified generated file with the same source ID and the exact
+   expected current source, otherwise rollback refuses to write or delete.
 
 ---
 
@@ -1242,10 +1247,12 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
       version 0.
 - [x] User-modified generated files require confirmation; backup occurs only
       after confirmation.
-- [x] `restore_previous()` supports transactional rollback of generated files
-      and refuses to delete unrelated or replaced files.
+- [x] `restore_previous()` supports transactional rollback of generated files,
+      validates previous source ownership, and refuses to overwrite or delete
+      unrelated, edited, invalid, or changed files.
 - [x] `remove_generated()` requires an expected source ID and rejects removal
-      when it is missing or does not match.
+      when it is missing or does not match, or when the generated file was
+      modified (including a header-hash-only edit).
 - [x] No production caller switches to the new store before 3B/3C.
 - [x] `BlockCode`, `MainPanel`, and runtime script application remain unchanged.
 
