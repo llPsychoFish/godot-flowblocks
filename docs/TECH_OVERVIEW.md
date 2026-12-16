@@ -53,3 +53,14 @@ UndoRedo action. Godot 4.4 does not expose structured parser line numbers or
 messages through public API, so the editor shows the error code text plus
 semantic messages.
 
+## Collision protection
+
+The member collision checker runs before semantic and parse validation. It
+collects base script members and native class members, then compares generated
+variables, custom methods, lifecycle wrappers, hooks, and helpers. Lifecycle
+wrappers and generated `_flowblocks_on_*` hooks can override base methods with
+`super`. Other collisions, helper conflicts, and reserved `_flowblocks_` names
+block save and report a collision error. Public generated names are never
+renamed automatically. In `USER_EXTENDS_GENERATED`, only the chain below the
+generated script is checked, so derived user overrides are allowed.
+

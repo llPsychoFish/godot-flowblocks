@@ -48,7 +48,7 @@ static func resolve_extends_target(node: Node, block_script = null, scene_path: 
 	return str(plan_for_node(node, block_script, scene_path)["extends_target"])
 
 
-static func plan_for_node(node: Node, block_script = null, scene_path: String = "") -> Dictionary:
+static func plan_for_node(node: Node, block_script = null, scene_path: String = "", force_non_legacy: bool = false) -> Dictionary:
 	var result := {
 		"ok": true,
 		"mode": Mode.DIRECT,
@@ -79,7 +79,7 @@ static func plan_for_node(node: Node, block_script = null, scene_path: String = 
 		result["errors"].append_array(relationship["errors"])
 		return result
 
-	if is_legacy(block_script):
+	if (not force_non_legacy) and is_legacy(block_script):
 		result["mode"] = Mode.LEGACY
 		result["mode_name"] = mode_name(Mode.LEGACY)
 		result["legacy"] = true
