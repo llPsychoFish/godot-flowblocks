@@ -5,6 +5,7 @@ extends Node
 
 const TxUtils := preload("res://addons/block_code/translation/utils.gd")
 const ScriptInheritancePlanner := preload("res://addons/block_code/script_coexistence/script_inheritance_planner.gd")
+const ScriptCoexistenceApplier := preload("res://addons/block_code/script_coexistence/script_coexistence_applier.gd")
 
 @export var block_script: BlockScriptSerialization = null:
 	set = _set_block_script
@@ -51,6 +52,23 @@ func _set_block_script(value):
 
 
 func _update_parent_script():
+	if Engine.is_editor_hint():
+		push_error("Updating the parent script must happen in game.")
+		return
+	if block_script == null:
+		push_error("BlockCode has no block script to apply.")
+		return
+	if ScriptInheritancePlanner.is_legacy(block_script):
+		_legacy_update_parent_script()
+		return
+	var result: Dictionary = ScriptCoexistenceApplier.apply_runtime(self)
+	if not bool(result.get("ok", false)):
+		push_error(
+			"FlowBlocks runtime apply failed: %s" % str(result.get("error_text", "unknown error"))
+		)
+
+
+func _legacy_update_parent_script():
 	if Engine.is_editor_hint():
 		push_error("Updating the parent script must happen in game.")
 		return

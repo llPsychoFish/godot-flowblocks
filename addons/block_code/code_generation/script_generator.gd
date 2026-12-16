@@ -4,6 +4,9 @@ const Types = preload("res://addons/block_code/types/types.gd")
 const ASTList = preload("res://addons/block_code/code_generation/ast_list.gd")
 const BlockAST = preload("res://addons/block_code/code_generation/block_ast.gd")
 const BlockDefinition = preload("res://addons/block_code/code_generation/block_definition.gd")
+const Identity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
+const ScriptGenerationContext = preload("res://addons/block_code/code_generation/script_generation_context.gd")
+const ScriptGenerationResult = preload("res://addons/block_code/code_generation/script_generation_result.gd")
 
 
 static func generate_script(ast_list: ASTList, block_script: BlockScriptSerialization) -> String:
@@ -61,3 +64,293 @@ static func generate_script(ast_list: ASTList, block_script: BlockScriptSerializ
 		script += "\n"
 
 	return script
+
+
+static func generate_coexistence_script(
+	ast_list: ASTList, block_script: BlockScriptSerialization, context
+) -> ScriptGenerationResult:
+	var result := ScriptGenerationResult.new()
+	result.extends_target = str(context.extends_target)
+	if result.extends_target.is_empty():
+		result.errors.append(
+			_error(
+				"semantic_extends",
+				"missing_extends_target",
+				"The generated script has no extends target.",
+				""
+			)
+		)
+		return result
+
+	var base_methods := {}
+	for method_name in context.base_method_names:
+		base_methods[str(method_name)] = true
+
+	var ready_children: Array = []
+	var process_children: Array = []
+	var physics_children: Array = []
+	var signal_children := {}
+	var custom_methods: Array = []
+	var custom_by_name := {}
+	var has_ready := false
+	var has_process := false
+	var has_physics := false
+
+	var entry_asts: Array[BlockAST] = ast_list.get_top_level_nodes_of_type(Types.BlockType.ENTRY)
+	for entry_ast in entry_asts:
+		var root = entry_ast.root
+		if root == null or root.data == null:
+			continue
+		var signal_name := str(root.data.get("signal_name"))
+		if not signal_name.is_empty():
+			if not signal_children.has(signal_name):
+				signal_children[signal_name] = []
+			signal_children[signal_name].append_array(root.children)
+			continue
+		var root_code := BlockAST.format_code_template(root.data.code_template, root.arguments)
+		if root_code.begins_with("func _ready(") or str(root.data.name) == "ready":
+			has_ready = true
+			ready_children.append_array(root.children)
+		elif root_code.begins_with("func _process(") or str(root.data.name) == "process":
+			has_process = true
+			process_children.append_array(root.children)
+		elif root_code.begins_with("func _physics_process(") or str(root.data.name) == "physics_process":
+			has_physics = true
+			physics_children.append_array(root.children)
+		else:
+			var method_name := _extract_function_name(root_code)
+			var method_header := root_code
+			if str(root.data.name) == "define_method":
+				method_name = _raw_method_name(root.arguments.get("method_name", ""))
+				method_header = "func %s():" % method_name
+			if method_name.is_empty():
+				result.errors.append(
+					_error(
+						"semantic",
+						"unsupported_entry",
+						"Unsupported entry block: %s" % root_code,
+						str(root.data.name)
+					)
+				)
+				continue
+			if not custom_by_name.has(method_name):
+				var method_entry := {
+					"name": method_name,
+					"header": method_header,
+					"children": [],
+				}
+				custom_by_name[method_name] = method_entry
+				custom_methods.append(method_entry)
+			custom_by_name[method_name]["children"].append_array(root.children)
+
+	var signal_hooks := {}
+	var sorted_signals: Array = signal_children.keys()
+	sorted_signals.sort()
+	for signal_name in sorted_signals:
+		if not context.signal_signatures.has(signal_name):
+			result.errors.append(
+				_error(
+					"semantic_signal",
+					"missing_signal",
+					"%s has no signal '%s'." % [result.extends_target, signal_name],
+					signal_name
+				)
+			)
+			continue
+		var args: Array = context.signal_signatures[signal_name]
+		signal_hooks[signal_name] = args
+		result.signal_hooks[signal_name] = args
+
+	if not result.errors.is_empty():
+		return result
+
+	BlockAST.IDHandler.reset()
+	var body := ""
+	if bool(context.extends_target_is_path):
+		body += "extends \"%s\"\n\n" % result.extends_target
+	else:
+		body += "extends %s\n\n" % result.extends_target
+
+	for variable in block_script.variables:
+		var variable_name := str(variable.var_name)
+		result.declared_variables.append(variable_name)
+		body += "var %s: %s\n" % [variable_name, type_string(variable.var_type)]
+	if not block_script.variables.is_empty():
+		body += "\n"
+
+	if has_ready or not signal_hooks.is_empty():
+		result.lifecycle_wrappers.append("_ready")
+		var ready_body := ""
+		if base_methods.has("_ready"):
+			ready_body += "\tsuper._ready()\n"
+		if not signal_hooks.is_empty():
+			ready_body += "\t_flowblocks_connect_signals()\n"
+		if has_ready:
+			ready_body += "\t_flowblocks_on_ready()\n"
+		body += _function("func _ready() -> void:", ready_body)
+
+	if has_process:
+		result.lifecycle_wrappers.append("_process")
+		var process_body := ""
+		if base_methods.has("_process"):
+			process_body += "\tsuper._process(delta)\n"
+		process_body += "\t_flowblocks_on_process(delta)\n"
+		body += _function("func _process(delta) -> void:", process_body)
+
+	if has_physics:
+		result.lifecycle_wrappers.append("_physics_process")
+		var physics_body := ""
+		if base_methods.has("_physics_process"):
+			physics_body += "\tsuper._physics_process(delta)\n"
+		physics_body += "\t_flowblocks_on_physics_process(delta)\n"
+		body += _function("func _physics_process(delta) -> void:", physics_body)
+
+	if not signal_hooks.is_empty():
+		result.declared_methods.append("_flowblocks_connect_signals")
+		var connect_body := ""
+		for signal_name in sorted_signals:
+			if not signal_hooks.has(signal_name):
+				continue
+			var hook_name := "_flowblocks_on_%s" % signal_name
+			connect_body += "\tif has_signal(\"%s\") and not is_connected(\"%s\", %s):\n" % [
+				signal_name, signal_name, hook_name
+			]
+			connect_body += "\t\tconnect(\"%s\", %s)\n" % [signal_name, hook_name]
+		body += _function("func _flowblocks_connect_signals() -> void:", connect_body)
+
+	if has_ready:
+		result.declared_methods.append("_flowblocks_on_ready")
+		var ready_super := ""
+		if base_methods.has("_flowblocks_on_ready"):
+			ready_super = "super._flowblocks_on_ready()"
+		body += _function(
+			"func _flowblocks_on_ready() -> void:",
+			_hook_body(ready_children, ready_super)
+		)
+
+	if has_process:
+		result.declared_methods.append("_flowblocks_on_process")
+		var process_super := ""
+		if base_methods.has("_flowblocks_on_process"):
+			process_super = "super._flowblocks_on_process(delta)"
+		body += _function(
+			"func _flowblocks_on_process(delta) -> void:",
+			_hook_body(process_children, process_super)
+		)
+
+	if has_physics:
+		result.declared_methods.append("_flowblocks_on_physics_process")
+		var physics_super := ""
+		if base_methods.has("_flowblocks_on_physics_process"):
+			physics_super = "super._flowblocks_on_physics_process(delta)"
+		body += _function(
+			"func _flowblocks_on_physics_process(delta) -> void:",
+			_hook_body(physics_children, physics_super)
+		)
+
+	for signal_name in sorted_signals:
+		if not signal_hooks.has(signal_name):
+			continue
+		var args: Array = signal_hooks[signal_name]
+		var args_declaration := _format_arguments_declaration(args)
+		var hook_name := "_flowblocks_on_%s" % signal_name
+		result.declared_methods.append(hook_name)
+		var super_call := ""
+		if base_methods.has(hook_name):
+			super_call = "super.%s(%s)" % [hook_name, _format_arguments_names(args)]
+		var header := "func %s(%s) -> void:" % [hook_name, args_declaration]
+		body += _function(header, _hook_body(signal_children[signal_name], super_call))
+
+	for method_entry in custom_methods:
+		result.declared_methods.append(str(method_entry["name"]))
+		var header := str(method_entry["header"])
+		body += _function(header, _hook_body(method_entry["children"], ""))
+
+	result.body = body
+	if not str(context.source_id).is_empty():
+		result.source = Identity.make_source(body, context.source_id)
+	else:
+		result.source = body
+	return result
+
+
+static func _function(header: String, body: String) -> String:
+	if not header.ends_with(":"):
+		header += ":"
+	return "%s\n%s\n" % [header, body]
+
+
+static func _hook_body(children: Array, super_call: String) -> String:
+	var body := ""
+	if not super_call.is_empty():
+		body += "\t%s\n" % super_call
+	if children.is_empty():
+		if body.is_empty():
+			body = "\tpass\n"
+		return body
+	for child in children:
+		body += child.get_code(1)
+	return body
+
+
+static func _extract_function_name(code: String) -> String:
+	var stripped := code.strip_edges()
+	if not stripped.begins_with("func "):
+		return ""
+	var rest := stripped.substr(5)
+	var paren := rest.find("(")
+	if paren <= 0:
+		return ""
+	return rest.substr(0, paren).strip_edges()
+
+
+static func _raw_method_name(value) -> String:
+	var raw := str(value).strip_edges()
+	if raw.length() >= 2 and (
+		(raw.begins_with("\"") and raw.ends_with("\""))
+		or (raw.begins_with("'") and raw.ends_with("'"))
+	):
+		raw = raw.substr(1, raw.length() - 2)
+	return raw
+
+
+static func _format_arguments_declaration(args: Array) -> String:
+	var parts: Array[String] = []
+	for index in range(args.size()):
+		var arg_data = args[index]
+		var arg_name := "arg%d" % index
+		var arg_type := ""
+		if arg_data is Dictionary:
+			arg_name = str(arg_data.get("name", arg_name))
+			if arg_name.is_empty():
+				arg_name = "arg%d" % index
+			arg_type = str(arg_data.get("type", ""))
+		if arg_type.is_empty():
+			parts.append(arg_name)
+		else:
+			parts.append("%s: %s" % [arg_name, arg_type])
+	return ", ".join(parts)
+
+
+static func _format_arguments_names(args: Array) -> String:
+	var names: Array[String] = []
+	for index in range(args.size()):
+		var arg_data = args[index]
+		var arg_name := "arg%d" % index
+		if arg_data is Dictionary:
+			arg_name = str(arg_data.get("name", arg_name))
+			if arg_name.is_empty():
+				arg_name = "arg%d" % index
+		names.append(arg_name)
+	return ", ".join(names)
+
+
+static func _error(category: String, code: String, message: String, symbol: String) -> Dictionary:
+	return {
+		"category": category,
+		"code": code,
+		"message": message,
+		"severity": "error",
+		"symbol": symbol,
+		"phase": "semantic",
+	}

@@ -1029,11 +1029,11 @@ files, and custom node block systems.
 | `addons/block_code/script_coexistence/generated_script_store.gd` | `extends RefCounted` | `prepare_directory`, `read`, `write_atomic`, `write_validated`, `backup`, `restore_previous`, `remove_generated` | 3A (implemented) |
 | `addons/block_code/script_coexistence/script_inheritance_planner.gd` | `extends RefCounted` with `enum Mode` | `plan_for_node`, `detect_mode`, `resolve_extends_target`, `get_target_class_name`, `collect_base_method_names`, `validate_node_relationship` | 3B (implemented) |
 | `addons/block_code/script_coexistence/script_coexistence_migration.gd` | `extends RefCounted` | `is_legacy`, `plan_migration`, `migrate_on_save`, `detect_unsafe_state` | 3A/3B, verified 3F |
-| `addons/block_code/script_coexistence/generated_script_validator.gd` | `extends RefCounted` | `validate_source`, `validate_extends_target`, `validate_signal`, `validate_result`, `combine_errors` | 3D |
+| `addons/block_code/script_coexistence/generated_script_validator.gd` | `extends RefCounted` | `validate_source`, `validate_extends_target`, `validate_signal`, `validate_result`, `combine_errors` | 3C baseline, 3D full |
 | `addons/block_code/script_coexistence/member_collision_checker.gd` | `extends RefCounted` | `collect_base_members`, `collect_generated_members`, `find_collisions`, `format_errors` | 3E |
-| `addons/block_code/script_coexistence/script_coexistence_applier.gd` | `extends RefCounted` | `generate_for_block_code`, `commit_editor`, `apply_runtime`, `_snapshot_script_properties`, `_restore_script_properties`, `_attach_generated_script`, `_script_matches_mode` | 3C |
-| `addons/block_code/code_generation/script_generation_context.gd` | `extends RefCounted` | Data object: `extends_target`, `base_method_names`, `signal_signatures`, `source_id` | 3C |
-| `addons/block_code/code_generation/script_generation_result.gd` | `extends RefCounted` | Data object: `source`, `extends_target`, `declared_variables`, `declared_methods`, `lifecycle_wrappers`, `signal_hooks`, `errors` | 3C |
+| `addons/block_code/script_coexistence/script_coexistence_applier.gd` | `extends RefCounted` | `generate_for_block_code`, `commit_editor`, `apply_runtime`, `_snapshot_script_properties`, `_restore_script_properties`, `_attach_generated_script`, `_script_matches_mode` | 3C (implemented) |
+| `addons/block_code/code_generation/script_generation_context.gd` | `extends RefCounted` | Data object: `extends_target`, `base_method_names`, `signal_signatures`, `source_id` | 3C (implemented) |
+| `addons/block_code/code_generation/script_generation_result.gd` | `extends RefCounted` | Data object: `source`, `extends_target`, `declared_variables`, `declared_methods`, `lifecycle_wrappers`, `signal_hooks`, `errors` | 3C (implemented) |
 | `tests/test_generated_script_identity.gd` | GUT | identity/storage tests | 3F |
 | `tests/test_script_inheritance_planner.gd` | GUT | inheritance/detection tests | 3B (implemented) |
 | `tests/test_script_generator_coexistence.gd` | GUT | generation golden tests | 3F |
@@ -1226,7 +1226,7 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 |---|---|---|---|
 | **3A** (implemented in working tree) | Generated script identity, header, path, atomic store, user-edit confirmation gate, rollback restore, metadata fields; version bump deferred | Existing serialization + new identity/store modules | Identity/storage/metadata tests pass; no production caller switched yet |
 | **3B** (implemented in working tree) | Inheritance planner, mode detection, BlockCode plan/warnings, legacy detection | 3A + existing `BlockCode` | All modes detect correctly; no files written on load; existing tests pass |
-| **3C** | Generator hooks/wrappers, conditional `super`, signal connections in `_ready`, applier editor/runtime paths, hook docs | 3A, 3B | New generation output and runtime/editor apply tests pass; legacy fallback works |
+| **3C** (implemented in working tree) | Generator hooks/wrappers, conditional `super`, signal connections in `_ready`, applier editor/runtime paths, hook docs | 3A, 3B | New generation output and runtime/editor apply tests pass; legacy fallback works |
 | **3D** | In-memory parse validation, semantic checks, error representation, editor error display | 3B, 3C | Invalid code/signals/arity/super block save and preserve previous script |
 | **3E** | Collision checker and generation block on collisions | 3B, 3C | Collision matrix tests pass; no silent shadowing |
 | **3F** | GUT regression suite, prototype CI runners, migration verification, example checks, test updates, mandatory exported-game test | 3A–3E | All tests, prototypes, examples, migration cases, and exported-game test pass on 4.4; 4.6 status reported |
@@ -1280,22 +1280,22 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 
 ### Phase 3C — Lifecycle and signal handling
 
-- [ ] Generated output has no `_init()` signal connection.
-- [ ] `_ready()` wrapper emits base `super._ready()` when defined, then
+- [x] Generated output has no `_init()` signal connection.
+- [x] `_ready()` wrapper emits base `super._ready()` when defined, then
       `_flowblocks_connect_signals()`, then `_flowblocks_on_ready()` when
       present.
-- [ ] `_process` and `_physics_process` wrappers appear only when needed and
+- [x] `_process` and `_physics_process` wrappers appear only when needed and
       call conditional `super`.
-- [ ] Generated hooks call conditional `super._flowblocks_on_*`.
-- [ ] Signal connections target `_flowblocks_on_<signal>` directly and use
+- [x] Generated hooks call conditional `super._flowblocks_on_*`.
+- [x] Signal connections target `_flowblocks_on_<signal>` directly and use
       `has_signal` + `is_connected` guards.
-- [ ] Multiple entries for one event combine into one hook.
-- [ ] Tree re-entry does not duplicate connections or delivery.
-- [ ] Editor save uses Generate -> Validate -> Save -> Apply.
-- [ ] Runtime skips script replacement when attachment is already correct.
-- [ ] Exported/script properties are preserved across apply.
-- [ ] Legacy version-0 runtime fallback still works.
-- [ ] Hook API and raw override limitation are documented.
+- [x] Multiple entries for one event combine into one hook.
+- [x] Tree re-entry does not duplicate connections or delivery.
+- [x] Editor save uses Generate -> Validate -> Save -> Apply.
+- [x] Runtime skips script replacement when attachment is already correct.
+- [x] Exported/script properties are preserved across apply.
+- [x] Legacy version-0 runtime fallback still works.
+- [x] Hook API and raw override limitation are documented.
 
 ### Phase 3D — Validation
 

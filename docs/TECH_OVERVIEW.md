@@ -24,3 +24,18 @@ The `Block` UI is a regular Godot scene. There is one per each `block_type`. One
 
 The `BlockCanvas` is filled with blocks as defined in the `BlockScriptSerialization`. When the user interacts with the `BlockCanvas`, the `BlockScriptSerialization` regenerates its GDScript. For instance when the user attaches blocks, or changes the block text input or dropdowns (scene instances of `ParameterInput`).
 
+## Coexistence generation and application
+
+The coexistence pipeline uses `ScriptInheritancePlanner` to choose the inheritance
+mode, `ScriptGenerator.generate_coexistence_script()` to build lifecycle and
+signal hooks, `GeneratedScriptValidator` to validate the candidate source, and
+`GeneratedScriptStore` to write it atomically inside the managed directory.
+`ScriptCoexistenceApplier` performs editor saves transactionally and applies
+generated scripts at runtime only when the attachment is not already correct.
+
+Generated hooks are `_flowblocks_on_ready`, `_flowblocks_on_process`,
+`_flowblocks_on_physics_process`, and `_flowblocks_on_<signal_name>`. Signal
+connections are guarded with `has_signal` and `is_connected` in `_ready()`.
+Raw overrides of `_ready`, `_process`, `_physics_process`, or `_init` without
+`super()` bypass generated setup and hook execution.
+

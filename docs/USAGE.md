@@ -66,6 +66,39 @@ Some blocks require a file path as parameter. The `load file (file_path) as soun
 
 2. Then drag the new block to the parameter slot that requires a file path.
 
+## Generated scripts and hooks
+
+FlowBlocks writes coexistence scripts below `res://generated/flowblocks/`.
+Generated files are machine-owned. Do not edit them by hand; edit the blocks or
+the handwritten script instead.
+
+Generated scripts use hooks instead of putting visual logic directly in
+lifecycle methods:
+
+- `_flowblocks_on_ready()`
+- `_flowblocks_on_process(delta)`
+- `_flowblocks_on_physics_process(delta)`
+- `_flowblocks_on_<signal_name>(...)` for signal blocks
+
+Signal connections happen in `_ready()` before `_flowblocks_on_ready()` and
+target `_flowblocks_on_<signal>` directly. FlowBlocks does not generate `_init()`.
+
+If your handwritten script extends a generated script and overrides a hook,
+call `super._flowblocks_on_*()` to keep the visual logic. For example:
+
+```gdscript
+func _flowblocks_on_ready() -> void:
+	super._flowblocks_on_ready()
+	print("Handwritten ready code")
+```
+
+**Raw override limitation:** overriding `_ready()`, `_process()`,
+`_physics_process()`, or `_init()` in a user script without calling `super()`
+bypasses generated setup, signal connections, or hooks.
+
+Legacy version-0 scenes keep the old inline runtime path. Loading a scene does
+not write generated files, and automatic migration is not active yet.
+
 ## Other suggestions
 
 Lean into animations! Godot's animations functionality goes beyond just simple animations of graphics. You can do so much by combining block coding with Godot's powerful animations editor.
