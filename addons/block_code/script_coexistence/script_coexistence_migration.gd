@@ -135,9 +135,18 @@ static func _looks_generated_source(source: String) -> bool:
 		return true
 	if normalized.contains("# @flowblocks-"):
 		return true
-	if normalized.contains("_flowblocks_"):
-		return true
-	return false
+	# Ignore comments and string literals before looking for FlowBlocks names.
+	var code_lines: Array[String] = []
+	for line in normalized.split("\n"):
+		var comment_index := line.find("#")
+		if comment_index >= 0:
+			line = line.substr(0, comment_index)
+		code_lines.append(line)
+	var code := "\n".join(code_lines)
+	var regex := RegEx.new()
+	regex.compile("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'")
+	code = regex.sub(code, "", true)
+	return code.contains("_flowblocks_")
 
 
 static func _first_message(errors: Array) -> String:
