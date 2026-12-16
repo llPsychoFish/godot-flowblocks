@@ -155,8 +155,8 @@ func save_script():
 		return
 	var ast_list = _block_canvas.generate_ast_list_from_current_window()
 	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
-	var result: Dictionary = ScriptCoexistenceApplier.commit_editor(
-		_context.block_code_node, block_script, ast_list, scene_path, false
+	var result: Dictionary = ScriptCoexistenceApplier.commit_editor_with_undo(
+		_context.block_code_node, block_script, ast_list, scene_path, undo_redo, false
 	)
 	_handle_coexistence_save_result(
 		_context.block_code_node, block_script, ast_list, scene_path, result
@@ -193,8 +193,8 @@ func _confirm_replace_generated_script(
 	ast_list,
 	scene_path: String
 ) -> void:
-	var result: Dictionary = ScriptCoexistenceApplier.commit_editor(
-		block_code_node, block_script, ast_list, scene_path, true
+	var result: Dictionary = ScriptCoexistenceApplier.commit_editor_with_undo(
+		block_code_node, block_script, ast_list, scene_path, undo_redo, true
 	)
 	if bool(result.get("ok", false)):
 		EditorInterface.mark_scene_as_unsaved()

@@ -1292,7 +1292,13 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 - [x] Multiple entries for one event combine into one hook.
 - [x] Tree re-entry does not duplicate connections or delivery.
 - [x] Editor save uses Generate -> Validate -> Save -> Apply.
-- [x] Runtime skips script replacement when attachment is already correct.
+- [x] Editor save commits one UndoRedo action; undo and redo restore the
+      generated file, target script, script properties, and serialization
+      metadata together. A failed transaction restores the previous state.
+- [x] Runtime skips script replacement only when the attached generated
+      script marker, path, source ID, and body hash match the current source.
+- [x] In USER_EXTENDS_GENERATED, regeneration refreshes the attached
+      generated base and keeps the user script as the top-level script.
 - [x] Exported/script properties are preserved across apply.
 - [x] Legacy version-0 runtime fallback still works.
 - [x] Hook API and raw override limitation are documented.

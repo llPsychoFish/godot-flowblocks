@@ -157,7 +157,7 @@ static func commit_editor(
 		else:
 			apply_result = {"ok": true, "error": ""}
 	else:
-		apply_result = _apply_editor_script(target, plan, generated_path, block_script)
+		apply_result = _apply_editor_script(target, plan, generated_path, block_script, source)
 	result["apply_result"] = apply_result
 	if not bool(apply_result.get("ok", false)):
 		var apply_message := str(apply_result.get("error", "Could not attach generated script."))
@@ -205,6 +205,443 @@ static func commit_editor(
 	return result
 
 
+static func commit_editor_with_undo(
+	block_code_node,
+	block_script = null,
+	ast_list = null,
+	scene_path: String = "",
+	undo_redo = null,
+	overwrite_user_modified: bool = false,
+	managed_root: String = Identity.GENERATED_ROOT,
+	generated_path_override: String = "",
+) -> Dictionary:
+	var result: Dictionary = generate_for_block_code(
+		block_code_node,
+		block_script,
+		ast_list,
+		scene_path,
+		managed_root,
+		generated_path_override
+	)
+	if not bool(result.get("ok", false)):
+		return result
+	if undo_redo == null or not undo_redo.has_method("create_action"):
+		return commit_editor(
+			block_code_node,
+			block_script,
+			ast_list,
+			scene_path,
+			overwrite_user_modified,
+			managed_root,
+			generated_path_override
+		)
+	if block_script == null:
+		block_script = block_code_node.get("block_script")
+	var target: Node = block_code_node.get_parent()
+	if target == null:
+		return _fail(result, "apply", "missing_target", "BlockCode has no target parent node.")
+	var plan: Dictionary = result["plan"]
+	var generated_path := str(result["path"])
+	var source := str(result["source"])
+	var source_id := str(plan.get("source_id", ""))
+	var preflight := _preflight_undo_write(
+		generated_path, source, overwrite_user_modified, managed_root
+	)
+	if not bool(preflight.get("ok", false)):
+		result["ok"] = false
+		result["needs_confirmation"] = bool(preflight.get("needs_confirmation", false))
+		result["error_code"] = str(preflight.get("error_code", "write_failed"))
+		var preflight_message := str(preflight.get("error", "Could not write generated script."))
+		result["error_text"] = preflight_message
+		result["errors"].append(
+			_error("file", result["error_code"], preflight_message, generated_path)
+		)
+		return result
+
+	var previous_script = target.get_script()
+	var previous_properties := _snapshot_script_properties(target)
+	var previous_serialization := _snapshot_serialization(block_script)
+	var previous_file_exists := FileAccess.file_exists(generated_path)
+	var previous_file_source := _read_source(generated_path) if previous_file_exists else ""
+	var old_trees = block_script.block_serialization_trees
+	var new_trees = old_trees
+	if ast_list != null and block_script.has_method("update_from_ast_list"):
+		block_script.update_from_ast_list(ast_list)
+		new_trees = block_script.block_serialization_trees
+		block_script.block_serialization_trees = old_trees
+
+	var previous_script_kind := _script_kind(previous_script)
+	var previous_script_path := ""
+	if previous_script != null:
+		previous_script_path = str(previous_script.resource_path)
+	var old_state := _make_transaction_state(
+		target,
+		block_script,
+		generated_path,
+		source_id,
+		managed_root,
+		previous_file_exists,
+		previous_file_source,
+		previous_script_kind,
+		previous_script_path,
+		previous_properties,
+		previous_serialization,
+		false,
+		previous_script
+	)
+
+	var mode := int(plan.get("mode", Planner.Mode.DIRECT))
+	var new_script_kind := "generated"
+	var new_script_path := generated_path
+	if mode == Planner.Mode.USER_EXTENDS_GENERATED:
+		new_script_kind = "user"
+		new_script_path = str(plan.get("user_script_path", ""))
+		if new_script_path.is_empty() and previous_script != null:
+			new_script_path = previous_script_path
+	var new_serialization := {
+		"generated_script": source,
+		"generated_script_path": generated_path,
+		"generated_script_body_hash": str(result["metadata"]["body_hash"]),
+		"generated_base_script_path": str(result["metadata"]["base_script_path"]),
+		"block_serialization_trees": new_trees,
+	}
+	var new_state := _make_transaction_state(
+		target,
+		block_script,
+		generated_path,
+		source_id,
+		managed_root,
+		true,
+		source,
+		new_script_kind,
+		new_script_path,
+		previous_properties,
+		new_serialization,
+		overwrite_user_modified
+	)
+
+	undo_redo.create_action(
+		"Modify %s's block code script" % target.name,
+		UndoRedo.MERGE_DISABLE,
+		block_code_node
+	)
+	undo_redo.add_do_method(
+		block_code_node, "apply_coexistence_transaction", new_state, old_state
+	)
+	undo_redo.add_undo_method(
+		block_code_node, "apply_coexistence_transaction", old_state, new_state
+	)
+	undo_redo.commit_action()
+	var transaction_result = block_code_node.get_meta(
+		&"_flowblocks_last_transaction_result", {}
+	)
+	if not (transaction_result is Dictionary) or not bool(transaction_result.get("ok", false)):
+		result["ok"] = false
+		result["error_code"] = "apply_failed"
+		var tx_message := "Could not apply the script transaction."
+		if transaction_result is Dictionary:
+			tx_message = str(transaction_result.get("error", tx_message))
+		result["error_text"] = tx_message
+		result["errors"].append(_error("apply", "apply_failed", tx_message, str(target.name)))
+		result["transaction_result"] = transaction_result
+		return result
+	result["ok"] = true
+	result["applied"] = true
+	result["needs_confirmation"] = false
+	result["transaction_result"] = transaction_result
+	return result
+
+
+static func apply_editor_transaction_state(
+	state: Dictionary, fallback_state: Dictionary = {}
+) -> Dictionary:
+	var target: Node = state.get("target")
+	var block_script = state.get("block_script")
+	var path := str(state.get("path", ""))
+	var source_id := str(state.get("source_id", ""))
+	var managed_root := str(state.get("managed_root", Identity.GENERATED_ROOT))
+	if target == null or block_script == null:
+		return {"ok": false, "error": "Transaction state is incomplete."}
+	var current_exists := FileAccess.file_exists(path)
+	var current_source := _read_source(path) if current_exists else ""
+	var current_script = target.get_script()
+	var current_properties := _snapshot_script_properties(target)
+	var current_serialization := _snapshot_serialization(block_script)
+	var file_result := _apply_transaction_file_state(state, target.get("name"))
+	if not bool(file_result.get("ok", false)):
+		return file_result
+	var script_result := _apply_transaction_script_state(target, state)
+	if not bool(script_result.get("ok", false)):
+		_restore_target_script(target, current_script, current_properties)
+		_restore_serialization(block_script, current_serialization)
+		var restore_error := _restore_transaction_file_snapshot(
+			path,
+			current_exists,
+			current_source,
+			str(state.get("source", "")),
+			source_id,
+			managed_root
+		)
+		var failure := script_result.duplicate()
+		failure["rollback_error"] = restore_error
+		return failure
+	_restore_serialization(block_script, state.get("serialization", {}))
+	return {"ok": true, "error": ""}
+
+
+static func _preflight_undo_write(
+	path: String, source: String, overwrite_user_modified: bool, managed_root: String
+) -> Dictionary:
+	var result := {"ok": true, "error": "", "error_code": "", "needs_confirmation": false}
+	if path.is_empty() or not Identity.is_managed_path(path.simplify_path(), managed_root):
+		result["ok"] = false
+		result["error_code"] = Store.ERROR_OUTSIDE_MANAGED_ROOT
+		result["error"] = "Path is outside the managed generated-script directory."
+		return result
+	var parsed := Identity.parse_header(source)
+	if not bool(parsed.get("is_generated", false)) or not bool(parsed.get("valid", false)):
+		result["ok"] = false
+		result["error_code"] = Store.ERROR_INVALID_GENERATED_SOURCE
+		result["error"] = "Source is not a valid FlowBlocks generated script."
+		return result
+	var existing := Store.read(path.simplify_path())
+	if not bool(existing.get("exists", false)):
+		return result
+	if not bool(existing.get("is_generated", false)):
+		result["ok"] = false
+		result["error_code"] = Store.ERROR_PATH_COLLISION
+		result["error"] = "Refusing to overwrite a handwritten or non-generated file: %s" % path
+		return result
+	if not bool(existing.get("supported", false)) or not bool(existing.get("valid_header", false)):
+		result["ok"] = false
+		result["error_code"] = Store.ERROR_INVALID_EXISTING_HEADER
+		result["error"] = "Existing generated file has an invalid or unsupported header: %s" % path
+		return result
+	if str(existing.get("source", "")) == source:
+		return result
+	if bool(existing.get("user_modified", false)):
+		if not overwrite_user_modified:
+			result["ok"] = false
+			result["needs_confirmation"] = true
+			result["error_code"] = Store.ERROR_USER_MODIFIED_CONFIRMATION_REQUIRED
+			result["error"] = (
+				"The generated file contains manual edits and requires confirmation before replacement: %s"
+				% path
+			)
+			return result
+		if str(existing.get("source_id", "")) != str(parsed.get("source_id", "")):
+			result["ok"] = false
+			result["error_code"] = Store.ERROR_SOURCE_ID_MISMATCH
+			result["error"] = "Refusing to replace generated file owned by another source ID: %s" % path
+			return result
+		return result
+	if str(existing.get("source_id", "")) != str(parsed.get("source_id", "")):
+		result["ok"] = false
+		result["error_code"] = Store.ERROR_SOURCE_ID_MISMATCH
+		result["error"] = "Refusing to replace generated file owned by another source ID: %s" % path
+		return result
+	return result
+
+
+static func _make_transaction_state(
+	target: Node,
+	block_script,
+	path: String,
+	source_id: String,
+	managed_root: String,
+	file_exists: bool,
+	source: String,
+	script_kind: String,
+	script_path: String,
+	properties: Dictionary,
+	serialization: Dictionary,
+	overwrite_user_modified: bool,
+	script_object = null
+) -> Dictionary:
+	return {
+		"target": target,
+		"block_script": block_script,
+		"path": path,
+		"source_id": source_id,
+		"managed_root": managed_root,
+		"file_exists": file_exists,
+		"source": source,
+		"script_kind": script_kind,
+		"script_path": script_path,
+		"script_object": script_object,
+		"properties": properties.duplicate(),
+		"serialization": serialization,
+		"overwrite_user_modified": overwrite_user_modified,
+	}
+
+
+static func _snapshot_serialization(block_script) -> Dictionary:
+	return {
+		"generated_script": str(block_script.generated_script),
+		"generated_script_path": str(block_script.generated_script_path),
+		"generated_script_body_hash": str(block_script.generated_script_body_hash),
+		"generated_base_script_path": str(block_script.generated_base_script_path),
+		"block_serialization_trees": block_script.block_serialization_trees,
+	}
+
+
+static func _restore_serialization(block_script, serialization: Dictionary) -> void:
+	if block_script == null or serialization.is_empty():
+		return
+	block_script.generated_script = str(serialization.get("generated_script", ""))
+	block_script.generated_script_path = str(serialization.get("generated_script_path", ""))
+	block_script.generated_script_body_hash = str(
+		serialization.get("generated_script_body_hash", "")
+	)
+	block_script.generated_base_script_path = str(
+		serialization.get("generated_base_script_path", "")
+	)
+	if serialization.has("block_serialization_trees"):
+		block_script.block_serialization_trees = serialization["block_serialization_trees"]
+
+
+static func _script_kind(script) -> String:
+	if script == null:
+		return "none"
+	if Identity.is_generated_script(script):
+		return "generated"
+	return "user"
+
+
+static func _apply_transaction_file_state(
+	state: Dictionary, target_name = ""
+) -> Dictionary:
+	var path := str(state.get("path", ""))
+	var source_id := str(state.get("source_id", ""))
+	var managed_root := str(state.get("managed_root", Identity.GENERATED_ROOT))
+	var target_exists := bool(state.get("file_exists", false))
+	if not target_exists:
+		if not FileAccess.file_exists(path):
+			return {"ok": true, "error": "", "error_code": ""}
+		var current_source := _read_source(path)
+		var parsed := Identity.parse_header(current_source)
+		if not bool(parsed.get("valid", false)) or not bool(parsed.get("is_generated", false)):
+			return {
+				"ok": false,
+				"error": "Refusing to remove an invalid generated file during transaction rollback.",
+				"error_code": "rollback_failed",
+			}
+		var remove_error := Store.remove_generated(
+			path, str(parsed.get("body_hash", "")), source_id, managed_root
+		)
+		if remove_error != OK:
+			return {
+				"ok": false,
+				"error": "Could not remove generated file during transaction: %s" % path,
+				"error_code": "write_failed",
+			}
+		return {"ok": true, "error": "", "error_code": ""}
+	var write_result: Dictionary = Store.write_validated(
+		path,
+		str(state.get("source", "")),
+		bool(state.get("overwrite_user_modified", false)),
+		managed_root
+	)
+	if not bool(write_result.get("ok", false)):
+		return {
+			"ok": false,
+			"error": str(write_result.get("error", "Could not write generated script.")),
+			"error_code": str(write_result.get("error_code", "write_failed")),
+			"needs_confirmation": bool(write_result.get("needs_confirmation", false)),
+			"write_result": write_result,
+		}
+	return {"ok": true, "error": "", "error_code": "", "write_result": write_result}
+
+
+static func _apply_transaction_script_state(target: Node, state: Dictionary) -> Dictionary:
+	var script_kind := str(state.get("script_kind", "none"))
+	var properties: Dictionary = state.get("properties", {})
+	if script_kind == "none":
+		target.set_script(null)
+		_restore_script_properties(target, properties)
+		return {"ok": true, "error": ""}
+	var path := str(state.get("path", ""))
+	var source := str(state.get("source", ""))
+	var source_id := str(state.get("source_id", ""))
+	var expected_body_hash := _expected_body_hash(source)
+	if script_kind == "generated":
+		var loaded_script = _load_script_for_apply(path, source)
+		if loaded_script == null:
+			return {"ok": false, "error": "Could not load generated script: %s" % path}
+		if not _generated_script_matches(loaded_script, path, source_id, expected_body_hash):
+			return {"ok": false, "error": "Loaded generated script does not match the transaction source."}
+		target.set_script(loaded_script)
+		_restore_script_properties(target, properties)
+		if not _generated_script_matches(target.get_script(), path, source_id, expected_body_hash):
+			return {"ok": false, "error": "Attached generated script does not match the transaction source."}
+		return {"ok": true, "error": ""}
+	if script_kind == "user":
+		var user_path := str(state.get("script_path", ""))
+		var refresh_result := _refresh_user_script(
+			target, user_path, path, source, source_id, expected_body_hash
+		)
+		if not bool(refresh_result.get("ok", false)):
+			var fallback_script = state.get("script_object")
+			if (
+				fallback_script != null
+				and not Identity.is_generated_script(fallback_script)
+				and str(fallback_script.resource_path) == user_path
+			):
+				target.set_script(fallback_script)
+				_restore_script_properties(target, properties)
+				return {"ok": true, "error": ""}
+			return refresh_result
+		_restore_script_properties(target, properties)
+		var top_script = target.get_script()
+		if (
+			top_script == null
+			or Identity.is_generated_script(top_script)
+			or str(top_script.resource_path) != user_path
+		):
+			return {"ok": false, "error": "The user script is not the top-level script."}
+		if not _generated_script_matches(
+			Identity.top_generated_script(top_script), path, source_id, expected_body_hash
+		):
+			return {"ok": false, "error": "The user script does not extend the transaction generated source."}
+		return {"ok": true, "error": ""}
+	return {"ok": false, "error": "Unknown transaction script kind: %s" % script_kind}
+
+
+static func _restore_transaction_file_snapshot(
+	path: String,
+	was_existing: bool,
+	previous_source: String,
+	expected_current_source: String,
+	source_id: String,
+	managed_root: String
+) -> Error:
+	var current_exists := FileAccess.file_exists(path)
+	var current_source := _read_source(path) if current_exists else ""
+	if not was_existing:
+		if not current_exists:
+			return OK
+		var parsed := Identity.parse_header(current_source)
+		if bool(parsed.get("valid", false)) and bool(parsed.get("is_generated", false)):
+			var remove_error := Store.remove_generated(
+				path, str(parsed.get("body_hash", "")), source_id, managed_root
+			)
+			if remove_error == OK:
+				return OK
+		if current_source == expected_current_source:
+			return DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+		return ERR_INVALID_PARAMETER
+	if current_exists and current_source == previous_source:
+		return OK
+	var write_result: Dictionary = Store.write_validated(
+		path, previous_source, true, managed_root
+	)
+	if bool(write_result.get("ok", false)):
+		return OK
+	if current_exists and current_source == expected_current_source:
+		return Store.write_atomic(path, previous_source)
+	return ERR_INVALID_PARAMETER
+
+
 static func apply_runtime(
 	block_code_node,
 	scene_path: String = "",
@@ -241,22 +678,7 @@ static func apply_runtime(
 			"missing_generated_path",
 			"The generated script path is missing."
 		)
-
-	if script_matches_mode(target, plan, generated_path, str(plan.get("source_id", ""))):
-		result["ok"] = true
-		result["skipped"] = true
-		result["applied"] = false
-		result["path"] = generated_path
-		return result
-
-	var mode := int(plan.get("mode", Planner.Mode.LEGACY))
-	if mode == Planner.Mode.USER_EXTENDS_GENERATED:
-		return _fail(
-			result,
-			"apply",
-			"user_script_not_attached",
-			"The parent node is not using the expected user script that extends the generated script."
-		)
+	var source_id := str(plan.get("source_id", ""))
 
 	var source := ""
 	var file_info: Dictionary = Store.read(generated_path)
@@ -272,7 +694,7 @@ static func apply_runtime(
 				"invalid_generated_file",
 				"Generated script file is invalid: %s" % generated_path
 			)
-		if not str(plan.get("source_id", "")).is_empty() and str(file_info.get("source_id", "")) != str(plan.get("source_id", "")):
+		if not source_id.is_empty() and str(file_info.get("source_id", "")) != source_id:
 			return _fail(
 				result,
 				"file",
@@ -296,7 +718,7 @@ static func apply_runtime(
 				"missing_generated_file",
 				"Generated script file is missing and no valid inline snapshot is available: %s" % generated_path
 			)
-		if not str(plan.get("source_id", "")).is_empty() and str(parsed.get("source_id", "")) != str(plan.get("source_id", "")):
+		if not source_id.is_empty() and str(parsed.get("source_id", "")) != source_id:
 			return _fail(
 				result,
 				"file",
@@ -304,6 +726,14 @@ static func apply_runtime(
 				"Generated snapshot source ID does not match this block script."
 			)
 		source = inline_source
+	var expected_body_hash := _expected_body_hash(source)
+
+	if script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
+		result["ok"] = true
+		result["skipped"] = true
+		result["applied"] = false
+		result["path"] = generated_path
+		return result
 
 	var validation: Dictionary = Validator.validate_source(source)
 	result["validation"] = validation
@@ -311,6 +741,38 @@ static func apply_runtime(
 		result["errors"] = validation.get("errors", [])
 		result["error_code"] = "invalid_generated_source"
 		result["error_text"] = _first_error_message(result["errors"])
+		return result
+
+	var mode := int(plan.get("mode", Planner.Mode.LEGACY))
+	if mode == Planner.Mode.USER_EXTENDS_GENERATED:
+		var previous_script = target.get_script()
+		var previous_properties := _snapshot_script_properties(target)
+		var user_path := str(plan.get("user_script_path", ""))
+		if user_path.is_empty() and previous_script != null:
+			user_path = str(previous_script.resource_path)
+		var refresh_result := _refresh_user_script(
+			target, user_path, generated_path, source, source_id, expected_body_hash
+		)
+		if not bool(refresh_result.get("ok", false)):
+			_restore_target_script(target, previous_script, previous_properties)
+			return _fail(
+				result,
+				"apply",
+				"user_script_not_attached",
+				str(refresh_result.get("error", "The parent node is not using the expected user script that extends the generated script."))
+			)
+		if not script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
+			_restore_target_script(target, previous_script, previous_properties)
+			return _fail(
+				result,
+				"apply",
+				"attach_verification_failed",
+				"Generated base script attachment did not match the current source."
+			)
+		result["ok"] = true
+		result["applied"] = true
+		result["skipped"] = false
+		result["path"] = generated_path
 		return result
 
 	var loaded_script = _load_script_for_apply(generated_path, source)
@@ -325,7 +787,7 @@ static func apply_runtime(
 	var previous_properties := _snapshot_script_properties(target)
 	target.set_script(loaded_script)
 	_restore_script_properties(target, previous_properties)
-	if not script_matches_mode(target, plan, generated_path, str(plan.get("source_id", ""))):
+	if not script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
 		target.set_script(previous_script)
 		_restore_script_properties(target, previous_properties)
 		return _fail(
@@ -346,36 +808,51 @@ static func script_matches_mode(
 	plan: Dictionary,
 	generated_path: String = "",
 	source_id: String = "",
+	expected_body_hash: String = "",
 ) -> bool:
 	if target == null or plan.is_empty():
 		return false
 	var mode := int(plan.get("mode", Planner.Mode.LEGACY))
 	if mode == Planner.Mode.DIRECT or mode == Planner.Mode.VISUAL_ON_TOP:
-		var script = target.get_script()
-		if script == null or not Identity.is_generated_script(script):
-			return false
-		if not generated_path.is_empty() and not str(script.resource_path).is_empty() and str(script.resource_path) != generated_path:
-			return false
-		if not source_id.is_empty():
-			var parsed := Identity.parse_header(script.get_source_code())
-			if not bool(parsed.get("valid", false)) or str(parsed.get("source_id", "")) != source_id:
-				return false
-		return true
+		return _generated_script_matches(
+			target.get_script(), generated_path, source_id, expected_body_hash
+		)
 	if mode == Planner.Mode.USER_EXTENDS_GENERATED:
 		var top_script = target.get_script()
 		if top_script == null or Identity.is_generated_script(top_script):
 			return false
-		var generated_script = Identity.top_generated_script(top_script)
-		if generated_script == null:
-			return false
-		if not generated_path.is_empty() and not str(generated_script.resource_path).is_empty() and str(generated_script.resource_path) != generated_path:
-			return false
-		if not source_id.is_empty():
-			var parsed := Identity.parse_header(generated_script.get_source_code())
-			if not bool(parsed.get("valid", false)) or str(parsed.get("source_id", "")) != source_id:
-				return false
-		return true
+		return _generated_script_matches(
+			Identity.top_generated_script(top_script),
+			generated_path,
+			source_id,
+			expected_body_hash
+		)
 	return false
+
+
+static func _expected_body_hash(source: String) -> String:
+	var parsed := Identity.parse_header(source)
+	return str(parsed.get("body_hash", ""))
+
+
+static func _generated_script_matches(
+	script,
+	generated_path: String = "",
+	source_id: String = "",
+	expected_body_hash: String = "",
+) -> bool:
+	if script == null or not Identity.is_generated_script(script):
+		return false
+	if not generated_path.is_empty() and not str(script.resource_path).is_empty() and str(script.resource_path) != generated_path:
+		return false
+	var parsed := Identity.parse_header(script.get_source_code())
+	if not bool(parsed.get("valid", false)) or not bool(parsed.get("supported", false)):
+		return false
+	if not source_id.is_empty() and str(parsed.get("source_id", "")) != source_id:
+		return false
+	if not expected_body_hash.is_empty() and str(parsed.get("body_hash", "")) != expected_body_hash:
+		return false
+	return true
 
 
 static func build_generation_context(
@@ -474,34 +951,96 @@ static func _format_signal_arg_type(arg_data: Dictionary) -> String:
 
 
 static func _apply_editor_script(
-	target: Node, plan: Dictionary, generated_path: String, block_script
+	target: Node, plan: Dictionary, generated_path: String, block_script, source: String = ""
 ) -> Dictionary:
+	if source.is_empty():
+		source = _read_source(generated_path)
+	var source_id := str(plan.get("source_id", ""))
+	var expected_body_hash := _expected_body_hash(source)
 	var mode := int(plan.get("mode", Planner.Mode.DIRECT))
 	if mode == Planner.Mode.USER_EXTENDS_GENERATED:
-		if script_matches_mode(target, plan, generated_path, str(plan.get("source_id", ""))):
+		if script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
 			return {"ok": true, "error": ""}
-		return {
-			"ok": false,
-			"error": "The existing user script does not extend the generated script yet. Change the user script explicitly before applying.",
-		}
-	var source := _read_source(generated_path)
+		var previous_script = target.get_script()
+		var previous_properties := _snapshot_script_properties(target)
+		var user_path := str(plan.get("user_script_path", ""))
+		if user_path.is_empty() and previous_script != null:
+			user_path = str(previous_script.resource_path)
+		var refresh_result := _refresh_user_script(
+			target, user_path, generated_path, source, source_id, expected_body_hash
+		)
+		if not bool(refresh_result.get("ok", false)):
+			_restore_target_script(target, previous_script, previous_properties)
+			return {
+				"ok": false,
+				"error": str(refresh_result.get("error", "The existing user script does not extend the generated script yet.")),
+			}
+		if not script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
+			_restore_target_script(target, previous_script, previous_properties)
+			return {"ok": false, "error": "Attached user script does not use the current generated script."}
+		return {"ok": true, "error": ""}
 	var loaded_script = _load_script_for_apply(generated_path, source)
 	if loaded_script == null:
 		return {"ok": false, "error": "Could not load generated script: %s" % generated_path}
+	var previous_script = target.get_script()
 	var properties := _snapshot_script_properties(target)
 	target.set_script(loaded_script)
 	_restore_script_properties(target, properties)
-	if not script_matches_mode(target, plan, generated_path, str(plan.get("source_id", ""))):
+	if not script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
+		_restore_target_script(target, previous_script, properties)
 		return {"ok": false, "error": "Attached script does not match the planned inheritance mode."}
 	return {"ok": true, "error": ""}
 
 
+static func _refresh_user_script(
+	target: Node,
+	user_path: String,
+	generated_path: String,
+	source: String,
+	source_id: String,
+	expected_body_hash: String,
+) -> Dictionary:
+	if user_path.is_empty() or user_path == generated_path:
+		return {
+			"ok": false,
+			"error": "The existing user script does not extend the generated script yet. Change the user script explicitly before applying.",
+		}
+	if not FileAccess.file_exists(user_path):
+		return {"ok": false, "error": "Could not load the existing user script: %s" % user_path}
+	if FileAccess.file_exists(generated_path):
+		_load_script_for_apply(generated_path, source)
+	var previous_script = target.get_script()
+	var previous_properties := _snapshot_script_properties(target)
+	for cache_mode in [ResourceLoader.CACHE_MODE_REPLACE, ResourceLoader.CACHE_MODE_IGNORE]:
+		var loaded = ResourceLoader.load(user_path, "", cache_mode)
+		if not (loaded is GDScript) or not loaded.can_instantiate():
+			continue
+		if Identity.is_generated_script(loaded):
+			continue
+		if str(loaded.resource_path) != user_path:
+			continue
+		var generated_script = Identity.top_generated_script(loaded)
+		if not _generated_script_matches(
+			generated_script, generated_path, source_id, expected_body_hash
+		):
+			continue
+		target.set_script(loaded)
+		_restore_script_properties(target, previous_properties)
+		return {"ok": true, "error": ""}
+	_restore_target_script(target, previous_script, previous_properties)
+	return {
+		"ok": false,
+		"error": "The existing user script does not extend the current generated script. Change the user script explicitly before applying.",
+	}
+
+
 static func _load_script_for_apply(path: String, source: String):
 	if FileAccess.file_exists(path):
-		var loaded = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
-		if loaded is GDScript and loaded.can_instantiate():
-			if loaded.get_source_code() == source:
-				return loaded
+		for cache_mode in [ResourceLoader.CACHE_MODE_REPLACE, ResourceLoader.CACHE_MODE_IGNORE]:
+			var loaded = ResourceLoader.load(path, "", cache_mode)
+			if loaded is GDScript and loaded.can_instantiate():
+				if loaded.get_source_code() == source:
+					return loaded
 	var dynamic_script := GDScript.new()
 	dynamic_script.set_source_code(source)
 	var reload_error := dynamic_script.reload()

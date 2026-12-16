@@ -465,6 +465,326 @@ func test_runtime_apply_uses_valid_inline_snapshot_when_file_missing() -> void:
 	root.free()
 
 
+func _setup_user_extends_generated() -> Dictionary:
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	var scene_path := "res://tests/test_scene.tscn"
+	var source_id := "res://tests/test_scene.tscn::Player"
+	var generated_path := _temp_root + "generated/user_base_blocks.gd"
+	var user_path := _temp_root + "user_extends_player.gd"
+	var initial_source := Identity.make_source(
+		"extends Node2D\n\nfunc generated_value() -> int:\n\treturn 1\n",
+		source_id
+	)
+	_write_text(generated_path, initial_source)
+	_write_text(
+		user_path,
+		(
+			"extends \"%s\"\n\n"
+			+ "@export var health: int = 5\n\n"
+			+ "func user_action() -> String:\n"
+			+ "\treturn \"user\"\n"
+		) % generated_path
+	)
+	var generated_script = _load_script(generated_path)
+	assert_not_null(generated_script)
+	var user_script = _load_script(user_path)
+	assert_not_null(user_script)
+	assert_not_null(Identity.top_generated_script(user_script))
+	target.set_script(user_script)
+	target.health = 42
+	var block_script = _block_script(1)
+	block_script.set_generated_metadata(
+		generated_path, Identity.parse_header(initial_source)["body_hash"], ""
+	)
+	var block_code = _add_block_code(target, block_script)
+	return {
+		"root": root,
+		"target": target,
+		"block_script": block_script,
+		"block_code": block_code,
+		"scene_path": scene_path,
+		"source_id": source_id,
+		"generated_path": generated_path,
+		"user_path": user_path,
+		"initial_source": initial_source,
+	}
+
+
+func test_commit_editor_user_extends_refreshes_generated_base() -> void:
+	var setup := _setup_user_extends_generated()
+	var root: Node = setup["root"]
+	var target: Node2D = setup["target"]
+	var block_script = setup["block_script"]
+	var block_code = setup["block_code"]
+	var generated_path: String = setup["generated_path"]
+	var user_path: String = setup["user_path"]
+	var result: Dictionary = Applier.commit_editor(
+		block_code,
+		block_script,
+		_ast_list_with_print("NewUserBase"),
+		setup["scene_path"],
+		false,
+		_temp_root,
+		generated_path
+	)
+	assert_true(result["ok"], str(result.get("errors", [])))
+	assert_eq(int(result["plan"]["mode"]), Planner.Mode.USER_EXTENDS_GENERATED)
+	assert_true(_read_text(generated_path).contains("print('NewUserBase')"))
+	var top_script = target.get_script()
+	assert_not_null(top_script)
+	assert_false(Identity.is_generated_script(top_script))
+	assert_eq(str(top_script.resource_path), user_path)
+	var generated_script = Identity.top_generated_script(top_script)
+	assert_not_null(generated_script)
+	assert_eq(str(generated_script.resource_path), generated_path)
+	var parsed: Dictionary = Identity.parse_header(generated_script.get_source_code())
+	assert_eq(parsed["body_hash"], result["metadata"]["body_hash"])
+	assert_true(generated_script.get_source_code().contains("print('NewUserBase')"))
+	assert_eq(target.health, 42)
+	assert_true(target.has_method("user_action"))
+	assert_true(target.has_method("_flowblocks_on_ready"))
+	root.free()
+
+
+func test_runtime_user_extends_refreshes_changed_generated_base() -> void:
+	var setup := _setup_user_extends_generated()
+	var root: Node = setup["root"]
+	var target: Node2D = setup["target"]
+	var block_script = setup["block_script"]
+	var block_code = setup["block_code"]
+	var generated_path: String = setup["generated_path"]
+	var user_path: String = setup["user_path"]
+	var source_id: String = setup["source_id"]
+	var new_source := Identity.make_source(
+		"extends Node2D\n\nfunc fresh_marker() -> String:\n\treturn \"fresh\"\n",
+		source_id
+	)
+	_write_text(generated_path, new_source)
+	var new_hash: String = Identity.parse_header(new_source)["body_hash"]
+	block_script.set_generated_metadata(generated_path, new_hash, "")
+	var result: Dictionary = Applier.apply_runtime(block_code, setup["scene_path"], _temp_root)
+	assert_true(result["ok"], str(result.get("errors", [])))
+	assert_true(result["applied"])
+	assert_false(result["skipped"])
+	var top_script = target.get_script()
+	assert_not_null(top_script)
+	assert_false(Identity.is_generated_script(top_script))
+	assert_eq(str(top_script.resource_path), user_path)
+	var generated_script = Identity.top_generated_script(top_script)
+	assert_not_null(generated_script)
+	assert_eq(
+		Identity.parse_header(generated_script.get_source_code())["body_hash"],
+		new_hash
+	)
+	assert_eq(target.call("fresh_marker"), "fresh")
+	assert_eq(target.call("user_action"), "user")
+	assert_eq(target.health, 42)
+	var second: Dictionary = Applier.apply_runtime(
+		block_code, setup["scene_path"], _temp_root
+	)
+	assert_true(second["ok"], str(second.get("errors", [])))
+	assert_true(second["skipped"])
+	assert_false(second["applied"])
+	root.free()
+
+
+func test_commit_editor_with_undo_restores_full_transaction() -> void:
+	var user_path := _temp_root + "undo_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\n"
+			+ "@export var health: int = 5\n"
+			+ "func user_action() -> String:\n"
+			+ "\treturn \"user\"\n"
+		)
+	)
+	var user_script = _load_script(user_path)
+	assert_not_null(user_script)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+	target.health = 42
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var generated_path := _temp_root + "generated/undo_blocks.gd"
+	var scene_path := "res://tests/test_scene.tscn"
+	var undo_redo := UndoRedo.new()
+	var first: Dictionary = Applier.commit_editor_with_undo(
+		block_code,
+		block_script,
+		_ast_list_with_print("First"),
+		scene_path,
+		undo_redo,
+		false,
+		_temp_root,
+		generated_path
+	)
+	assert_true(first["ok"], str(first.get("errors", [])))
+	var first_source := _read_text(generated_path)
+	var first_script = target.get_script()
+	var first_hash: String = block_script.generated_script_body_hash
+	var first_base_path: String = block_script.generated_base_script_path
+	var first_trees = block_script.block_serialization_trees
+	assert_eq(target.health, 42)
+	assert_eq(str(first_script.resource_path), generated_path)
+
+	var second: Dictionary = Applier.commit_editor_with_undo(
+		block_code,
+		block_script,
+		_ast_list_with_print("Second"),
+		scene_path,
+		undo_redo,
+		false,
+		_temp_root,
+		generated_path
+	)
+	assert_true(second["ok"], str(second.get("errors", [])))
+	var second_source := _read_text(generated_path)
+	var second_script = target.get_script()
+	var second_hash: String = block_script.generated_script_body_hash
+	var second_trees = block_script.block_serialization_trees
+	assert_true(second_source.contains("print('Second')"))
+	assert_eq(target.health, 42)
+	assert_ne(second_hash, first_hash)
+
+	assert_true(undo_redo.has_undo())
+	assert_true(undo_redo.undo())
+	assert_eq(_read_text(generated_path), first_source)
+	assert_eq(str(target.get_script().resource_path), generated_path)
+	assert_eq(target.get_script().get_source_code(), first_source)
+	assert_eq(target.health, 42)
+	assert_eq(block_script.generated_script, first_source)
+	assert_eq(block_script.generated_script_path, generated_path)
+	assert_eq(block_script.generated_script_body_hash, first_hash)
+	assert_eq(block_script.generated_base_script_path, first_base_path)
+	assert_true(block_script.block_serialization_trees == first_trees)
+
+	assert_true(undo_redo.has_redo())
+	assert_true(undo_redo.redo())
+	assert_eq(_read_text(generated_path), second_source)
+	assert_eq(target.get_script().get_source_code(), second_source)
+	assert_eq(target.health, 42)
+	assert_eq(block_script.generated_script, second_source)
+	assert_eq(block_script.generated_script_body_hash, second_hash)
+	assert_true(block_script.block_serialization_trees == second_trees)
+
+	assert_true(undo_redo.undo())
+	assert_eq(_read_text(generated_path), first_source)
+	assert_eq(target.get_script().get_source_code(), first_source)
+	assert_eq(target.health, 42)
+	assert_true(undo_redo.undo())
+	assert_false(FileAccess.file_exists(generated_path))
+	assert_eq(target.get_script(), user_script)
+	assert_eq(target.health, 42)
+	assert_eq(block_script.generated_script, "")
+	assert_eq(block_script.generated_script_path, "")
+	assert_eq(block_script.generated_script_body_hash, "")
+	assert_eq(block_script.generated_base_script_path, "")
+	assert_true(undo_redo.redo())
+	assert_eq(_read_text(generated_path), first_source)
+	assert_eq(target.get_script().get_source_code(), first_source)
+	assert_eq(target.health, 42)
+	assert_eq(block_script.generated_script, first_source)
+	assert_eq(block_script.generated_script_body_hash, first_hash)
+	assert_eq(block_script.generated_base_script_path, first_base_path)
+	assert_true(undo_redo.redo())
+	assert_eq(_read_text(generated_path), second_source)
+	assert_eq(target.health, 42)
+	assert_eq(block_script.generated_script, second_source)
+	assert_true(block_script.block_serialization_trees == second_trees)
+	undo_redo.free()
+	root.free()
+
+
+func test_failed_transaction_restores_file_and_scene_together() -> void:
+	var user_path := _temp_root + "failed_tx_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\n"
+			+ "@export var health: int = 5\n"
+			+ "func user_action() -> String:\n"
+			+ "\treturn \"user\"\n"
+		)
+	)
+	var user_script = _load_script(user_path)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+	target.health = 42
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var generated_path := _temp_root + "generated/failed_tx_blocks.gd"
+	var scene_path := "res://tests/test_scene.tscn"
+	var first: Dictionary = Applier.commit_editor(
+		block_code,
+		block_script,
+		_ast_list_with_print("Old"),
+		scene_path,
+		false,
+		_temp_root,
+		generated_path
+	)
+	assert_true(first["ok"], str(first.get("errors", [])))
+	var old_source := _read_text(generated_path)
+	var first_source: String = block_script.generated_script
+	var current: Dictionary = Applier.commit_editor(
+		block_code,
+		block_script,
+		_ast_list_with_print("Current"),
+		scene_path,
+		false,
+		_temp_root,
+		generated_path
+	)
+	assert_true(current["ok"], str(current.get("errors", [])))
+	var current_source := _read_text(generated_path)
+	var current_script = target.get_script()
+	var current_hash: String = block_script.generated_script_body_hash
+	var current_trees = block_script.block_serialization_trees
+	var current_base_path: String = block_script.generated_base_script_path
+	assert_ne(first_source, current_source)
+	assert_ne(old_source, current_source)
+
+	var bad_state := {
+		"target": target,
+		"block_script": block_script,
+		"path": generated_path,
+		"source_id": "res://tests/test_scene.tscn::Player",
+		"managed_root": _temp_root,
+		"file_exists": true,
+		"source": old_source,
+		"script_kind": "user",
+		"script_path": _temp_root + "missing_user_script.gd",
+		"properties": {"health": 99},
+		"serialization": {
+			"generated_script": old_source,
+			"generated_script_path": generated_path,
+			"generated_script_body_hash": "old_hash",
+			"generated_base_script_path": "",
+			"block_serialization_trees": current_trees,
+		},
+		"overwrite_user_modified": false,
+	}
+	var failed: Dictionary = Applier.apply_editor_transaction_state(bad_state, {})
+	assert_false(failed["ok"])
+	assert_eq(failed.get("rollback_error", ERR_UNCONFIGURED), OK)
+	assert_eq(_read_text(generated_path), current_source)
+	assert_eq(target.get_script(), current_script)
+	assert_eq(target.get_script().get_source_code(), current_source)
+	assert_eq(target.health, 42)
+	assert_eq(block_script.generated_script, current_source)
+	assert_eq(block_script.generated_script_body_hash, current_hash)
+	assert_eq(block_script.generated_base_script_path, current_base_path)
+	assert_true(block_script.block_serialization_trees == current_trees)
+	root.free()
+
+
 func test_legacy_runtime_fallback_still_works() -> void:
 	var target := Node.new()
 	target.name = "Player"

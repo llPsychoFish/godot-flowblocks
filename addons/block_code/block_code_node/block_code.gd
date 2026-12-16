@@ -68,6 +68,14 @@ func _update_parent_script():
 		)
 
 
+func apply_coexistence_transaction(state: Dictionary, fallback_state: Dictionary = {}) -> bool:
+	var result: Dictionary = ScriptCoexistenceApplier.apply_editor_transaction_state(
+		state, fallback_state
+	)
+	set_meta(&"_flowblocks_last_transaction_result", result)
+	return bool(result.get("ok", false))
+
+
 func _legacy_update_parent_script():
 	if Engine.is_editor_hint():
 		push_error("Updating the parent script must happen in game.")
