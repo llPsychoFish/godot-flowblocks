@@ -203,9 +203,10 @@ runtime script application:
 - Ownership hardening: `write_validated()` rejects replacement when the existing
   generated file's source ID differs from the incoming source ID, with error
   code `SourceIdMismatch`. It creates no backup and does not modify the file.
-  `remove_generated()` accepts an optional expected source ID and rejects a
-  mismatch. `restore_previous()` deletes a newly created file only when it is a
-  valid generated file with the expected source ID; an unrelated or changed
+  `remove_generated()` requires a non-empty expected source ID and rejects a
+  mismatch or missing ownership value. `restore_previous()` deletes a newly
+  created file only when it is a valid generated file with the expected
+  source ID; an unrelated or changed
   file stays in place.
 - `BlockScriptSerialization`: optional metadata fields and helpers with
   backward-compatible defaults.
@@ -1243,7 +1244,8 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
       after confirmation.
 - [x] `restore_previous()` supports transactional rollback of generated files
       and refuses to delete unrelated or replaced files.
-- [x] `remove_generated()` rejects removal with a mismatched expected source ID.
+- [x] `remove_generated()` requires an expected source ID and rejects removal
+      when it is missing or does not match.
 - [x] No production caller switches to the new store before 3B/3C.
 - [x] `BlockCode`, `MainPanel`, and runtime script application remain unchanged.
 

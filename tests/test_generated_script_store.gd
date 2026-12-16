@@ -297,12 +297,17 @@ func test_restore_previous_does_not_delete_unrelated_files() -> void:
 	assert_true(not FileAccess.file_exists(path))
 
 
-func test_remove_generated_only_with_matching_hash() -> void:
+func test_remove_generated_only_with_matching_hash_and_owner() -> void:
 	var path := _test_path()
 	var source := _generated_source()
 	Store.write_validated(path, source, false, _temp_root)
 	var body_hash: String = Identity.parse_header(source)["body_hash"]
-	var mismatch_error: Error = Store.remove_generated(path, "wrong-hash")
+	var missing_owner_error: Error = Store.remove_generated(path, body_hash, "")
+	assert_true(missing_owner_error != OK)
+	assert_true(FileAccess.file_exists(path))
+	var mismatch_error: Error = Store.remove_generated(
+		path, "wrong-hash", "res://scene.tscn::Player"
+	)
 	assert_true(mismatch_error != OK)
 	assert_true(FileAccess.file_exists(path))
 	var wrong_owner_error: Error = Store.remove_generated(
@@ -318,10 +323,15 @@ func test_remove_generated_only_with_matching_hash() -> void:
 
 	var handwritten_path := _test_path("scene/Handwritten.gd")
 	_write_text(handwritten_path, "extends Node\n")
-	var handwritten_error: Error = Store.remove_generated(handwritten_path, body_hash)
+	var handwritten_error: Error = Store.remove_generated(
+		handwritten_path, body_hash, "res://scene.tscn::Player"
+	)
 	assert_true(handwritten_error != OK)
 	assert_true(FileAccess.file_exists(handwritten_path))
-	assert_eq(Store.remove_generated(_test_path("missing.gd"), body_hash), OK)
+	assert_eq(
+		Store.remove_generated(_test_path("missing.gd"), body_hash, "res://scene.tscn::Player"),
+		OK
+	)
 
 
 func test_backup_paths_are_unique() -> void:

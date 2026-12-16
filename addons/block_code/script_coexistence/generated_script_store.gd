@@ -385,8 +385,10 @@ static func restore_previous(
 static func remove_generated(
 	path: String,
 	expected_hash: String,
-	expected_source_id: String = "",
+	expected_source_id: String,
 ) -> Error:
+	if expected_source_id.is_empty():
+		return ERR_INVALID_PARAMETER
 	if not FileAccess.file_exists(path):
 		return OK
 	var existing := read(path)
@@ -394,10 +396,7 @@ static func remove_generated(
 		return ERR_FILE_UNRECOGNIZED
 	if existing.body_hash != expected_hash:
 		return ERR_INVALID_PARAMETER
-	if (
-		not expected_source_id.is_empty()
-		and existing.source_id != expected_source_id
-	):
+	if existing.source_id != expected_source_id:
 		return ERR_INVALID_PARAMETER
 	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
