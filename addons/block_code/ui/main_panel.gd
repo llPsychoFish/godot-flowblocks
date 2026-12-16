@@ -13,6 +13,8 @@ const TxUtils := preload("res://addons/block_code/translation/utils.gd")
 const VariableDefinition = preload("res://addons/block_code/code_generation/variable_definition.gd")
 const ScriptInheritancePlanner = preload("res://addons/block_code/script_coexistence/script_inheritance_planner.gd")
 const ScriptCoexistenceApplier = preload("res://addons/block_code/script_coexistence/script_coexistence_applier.gd")
+const ScriptCoexistenceMigration = preload("res://addons/block_code/script_coexistence/script_coexistence_migration.gd")
+const GeneratedScriptIdentity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
 
 @onready var _context := BlockEditorContext.get_default()
 
@@ -150,11 +152,11 @@ func save_script():
 		return
 
 	var block_script: BlockScriptSerialization = _context.block_script
-	if ScriptInheritancePlanner.is_legacy(block_script):
-		_save_legacy_script(block_script, scene_node)
-		return
 	var ast_list = _block_canvas.generate_ast_list_from_current_window()
 	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
+	if ScriptInheritancePlanner.is_legacy(block_script):
+		_migrate_legacy_script(_context.block_code_node, block_script, ast_list, scene_path)
+		return
 	var result: Dictionary = ScriptCoexistenceApplier.commit_editor_with_undo(
 		_context.block_code_node, block_script, ast_list, scene_path, undo_redo, false
 	)
@@ -191,10 +193,11 @@ func _confirm_replace_generated_script(
 	block_code_node: BlockCode,
 	block_script: BlockScriptSerialization,
 	ast_list,
-	scene_path: String
+	scene_path: String,
+	force_migration: bool = false
 ) -> void:
 	var result: Dictionary = ScriptCoexistenceApplier.commit_editor_with_undo(
-		block_code_node, block_script, ast_list, scene_path, undo_redo, true
+		block_code_node, block_script, ast_list, scene_path, undo_redo, true, GeneratedScriptIdentity.GENERATED_ROOT, "", force_migration
 	)
 	if bool(result.get("ok", false)):
 		EditorInterface.mark_scene_as_unsaved()
@@ -217,6 +220,50 @@ func _show_save_errors(result: Dictionary) -> void:
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
 	EditorInterface.popup_dialog_centered(dialog)
+
+
+func _migrate_legacy_script(
+	block_code_node: BlockCode,
+	block_script: BlockScriptSerialization,
+	ast_list,
+	scene_path: String
+) -> void:
+	var unsafe := ScriptCoexistenceMigration.detect_unsafe_state(
+		block_code_node, block_script, scene_path
+	)
+	if not bool(unsafe.get("ok", true)):
+		var result := {
+			"ok": false,
+			"errors": unsafe.get("errors", []),
+			"error_text": str(unsafe.get("errors", [""]).front() if unsafe.get("errors", []).size() > 0 else "Unsafe migration state.",
+		}
+		_show_save_errors(result)
+		return
+	var migration_result: Dictionary = ScriptCoexistenceMigration.migrate_on_save(
+		block_code_node,
+		block_script,
+		ast_list,
+		scene_path,
+		undo_redo,
+		false
+	)
+	if bool(migration_result.get("needs_confirmation", false)):
+		var dialog = ConfirmationDialog.new()
+		dialog.dialog_text = str(
+			migration_result.get("error_text", "The generated file contains manual edits. Replace it and keep a backup?")
+		)
+		EditorInterface.popup_dialog_centered(dialog)
+		dialog.confirmed.connect(
+			_confirm_replace_generated_script.bind(
+				block_code_node, block_script, ast_list, scene_path, true
+			)
+		)
+		dialog.canceled.connect(dialog.queue_free)
+		return
+	if bool(migration_result.get("ok", false)):
+		EditorInterface.mark_scene_as_unsaved()
+	else:
+		_show_save_errors(migration_result)
 
 
 func _save_legacy_script(block_script: BlockScriptSerialization, scene_node: Node) -> void:

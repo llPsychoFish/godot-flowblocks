@@ -17,6 +17,7 @@ static func generate_for_block_code(
 	scene_path: String = "",
 	managed_root: String = Identity.GENERATED_ROOT,
 	generated_path_override: String = "",
+	force_migration: bool = false,
 ) -> Dictionary:
 	var result := _base_result()
 	if block_code_node == null:
@@ -29,7 +30,7 @@ static func generate_for_block_code(
 	if target == null:
 		return _fail(result, "apply", "missing_target", "BlockCode has no target parent node.")
 
-	var plan: Dictionary = Planner.plan_for_node(target, block_script, scene_path)
+	var plan: Dictionary = Planner.plan_for_node(target, block_script, scene_path, force_migration)
 	result["plan"] = plan
 	if not bool(plan.get("ok", false)):
 		result["errors"] = _plan_errors_as_errors(plan)
@@ -124,6 +125,7 @@ static func commit_editor(
 	managed_root: String = Identity.GENERATED_ROOT,
 	generated_path_override: String = "",
 	apply_callback: Callable = Callable(),
+	force_migration: bool = false,
 ) -> Dictionary:
 	var result: Dictionary = generate_for_block_code(
 		block_code_node,
@@ -131,7 +133,8 @@ static func commit_editor(
 		ast_list,
 		scene_path,
 		managed_root,
-		generated_path_override
+		generated_path_override,
+		force_migration
 	)
 	if not bool(result.get("ok", false)):
 		return result
@@ -211,6 +214,7 @@ static func commit_editor(
 		return result
 
 	block_script.generated_script = source
+	block_script.version = 1
 	block_script.set_generated_metadata(
 		generated_path,
 		str(result["metadata"]["body_hash"]),
@@ -233,6 +237,7 @@ static func commit_editor_with_undo(
 	overwrite_user_modified: bool = false,
 	managed_root: String = Identity.GENERATED_ROOT,
 	generated_path_override: String = "",
+	force_migration: bool = false,
 ) -> Dictionary:
 	var result: Dictionary = generate_for_block_code(
 		block_code_node,
@@ -240,7 +245,8 @@ static func commit_editor_with_undo(
 		ast_list,
 		scene_path,
 		managed_root,
-		generated_path_override
+		generated_path_override,
+		force_migration
 	)
 	if not bool(result.get("ok", false)):
 		return result
@@ -252,7 +258,9 @@ static func commit_editor_with_undo(
 			scene_path,
 			overwrite_user_modified,
 			managed_root,
-			generated_path_override
+			generated_path_override,
+			Callable(),
+			force_migration
 		)
 	if block_script == null:
 		block_script = block_code_node.get("block_script")
@@ -323,6 +331,7 @@ static func commit_editor_with_undo(
 		"generated_script_body_hash": str(result["metadata"]["body_hash"]),
 		"generated_base_script_path": str(result["metadata"]["base_script_path"]),
 		"block_serialization_trees": new_trees,
+		"version": 1,
 	}
 	var new_state := _make_transaction_state(
 		target,
@@ -508,6 +517,7 @@ static func _snapshot_serialization(block_script) -> Dictionary:
 		"generated_script_body_hash": str(block_script.generated_script_body_hash),
 		"generated_base_script_path": str(block_script.generated_base_script_path),
 		"block_serialization_trees": block_script.block_serialization_trees,
+		"version": int(block_script.get("version")),
 	}
 
 
@@ -524,6 +534,8 @@ static func _restore_serialization(block_script, serialization: Dictionary) -> v
 	)
 	if serialization.has("block_serialization_trees"):
 		block_script.block_serialization_trees = serialization["block_serialization_trees"]
+	if serialization.has("version"):
+		block_script.version = int(serialization["version"])
 
 
 static func _script_kind(script) -> String:
@@ -676,6 +688,7 @@ static func apply_runtime(
 	block_code_node,
 	scene_path: String = "",
 	managed_root: String = Identity.GENERATED_ROOT,
+	force_migration: bool = false,
 ) -> Dictionary:
 	var result := _base_result()
 	if block_code_node == null:
@@ -686,7 +699,7 @@ static func apply_runtime(
 	var target: Node = block_code_node.get_parent()
 	if target == null:
 		return _fail(result, "apply", "missing_target", "BlockCode has no target parent node.")
-	var plan: Dictionary = Planner.plan_for_node(target, block_script, scene_path)
+	var plan: Dictionary = Planner.plan_for_node(target, block_script, scene_path, force_migration)
 	result["plan"] = plan
 	if not bool(plan.get("ok", false)):
 		result["errors"] = _plan_errors_as_errors(plan)

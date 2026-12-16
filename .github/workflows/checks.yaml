@@ -50,3 +50,12 @@ jobs:
     - name: Run tests
       run: |
         godot --path . --headless -s addons/gut/gut_cmdln.gd -gexit
+    - name: Run coexistence prototype
+      run: |
+        godot --path . --headless -s prototype/coexistence/test_coexistence.gd
+    - name: Run milestone2 prototype
+      run: |
+        godot --path . --headless -s prototype/milestone2/test_milestone2.gd
+    - name: Run signal re-entry prototype
+      run: |
+        godot --path . --headless -s prototype/milestone2/test_signal_reentry.gd

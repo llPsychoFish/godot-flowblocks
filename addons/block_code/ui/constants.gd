@@ -1,6 +1,6 @@
 extends Object
 
-const CURRENT_DATA_VERSION = 0
+const CURRENT_DATA_VERSION = 1
 
 const KNOB_X = 10.0
 const KNOB_W = 20.0
