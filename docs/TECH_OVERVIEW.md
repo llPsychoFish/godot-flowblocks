@@ -39,3 +39,17 @@ connections are guarded with `has_signal` and `is_connected` in `_ready()`.
 Raw overrides of `_ready`, `_process`, `_physics_process`, or `_init` without
 `super()` bypass generated setup and hook execution.
 
+## Validation
+
+Validation runs before any generated file write or script attach. It checks
+extends targets, signal existence, generated signal hook argument counts, and
+`super` calls for methods in the base script chain. It also compiles the
+candidate with in-memory `GDScript.reload()` and `can_instantiate()`.
+
+Errors use dictionaries with `category`, `code`, `message`, `severity`,
+`symbol`, and `phase`. A failed validation leaves the previous generated file,
+working script, properties, and serialized metadata unchanged, and creates no
+UndoRedo action. Godot 4.4 does not expose structured parser line numbers or
+messages through public API, so the editor shows the error code text plus
+semantic messages.
+

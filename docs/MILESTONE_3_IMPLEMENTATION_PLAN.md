@@ -1227,7 +1227,7 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 | **3A** (implemented in working tree) | Generated script identity, header, path, atomic store, user-edit confirmation gate, rollback restore, metadata fields; version bump deferred | Existing serialization + new identity/store modules | Identity/storage/metadata tests pass; no production caller switched yet |
 | **3B** (implemented in working tree) | Inheritance planner, mode detection, BlockCode plan/warnings, legacy detection | 3A + existing `BlockCode` | All modes detect correctly; no files written on load; existing tests pass |
 | **3C** (implemented in working tree) | Generator hooks/wrappers, conditional `super`, signal connections in `_ready`, applier editor/runtime paths, hook docs | 3A, 3B | New generation output and runtime/editor apply tests pass; legacy fallback works |
-| **3D** | In-memory parse validation, semantic checks, error representation, editor error display | 3B, 3C | Invalid code/signals/arity/super block save and preserve previous script |
+| **3D** (implemented in working tree) | In-memory parse validation, semantic checks, error representation, editor error display | 3B, 3C | Invalid code/signals/arity/super block save and preserve previous script |
 | **3E** | Collision checker and generation block on collisions | 3B, 3C | Collision matrix tests pass; no silent shadowing |
 | **3F** | GUT regression suite, prototype CI runners, migration verification, example checks, test updates, mandatory exported-game test | 3A–3E | All tests, prototypes, examples, migration cases, and exported-game test pass on 4.4; 4.6 status reported |
 
@@ -1306,16 +1306,18 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 
 ### Phase 3D — Validation
 
-- [ ] In-memory `GDScript.reload()` checks run before save/apply.
-- [ ] Parse errors, missing extends, cycles, static type errors, and direct
+- [x] In-memory `GDScript.reload()` checks run before save/apply.
+- [x] Parse errors, missing extends, cycles, static type errors, and direct
       missing signal access are rejected.
-- [ ] Semantic checks reject missing signals, wrong handler arity, invalid
-      `super`, and invalid extends targets.
-- [ ] Validation result includes categories and messages; parser limitations
+- [x] Semantic checks reject missing signals, wrong handler arity, invalid
+      `super`, and invalid extends targets. `super` scanning ignores comments
+      and string literals.
+- [x] Validation result includes categories and messages; parser limitations
       are documented and not overstated.
-- [ ] Validation failure shows errors in editor and changes no file/script.
-- [ ] Write or apply failure rolls back previous file/script.
-- [ ] Validation failure leaves previous working script usable.
+- [x] Validation failure shows errors in editor and changes no file/script,
+      and creates no UndoRedo action.
+- [x] Write or apply failure rolls back previous file/script.
+- [x] Validation failure leaves previous working script usable.
 
 ### Phase 3E — Collision protection
 

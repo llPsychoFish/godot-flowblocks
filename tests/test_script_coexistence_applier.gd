@@ -248,6 +248,38 @@ func test_commit_editor_validation_failure_preserves_previous_script_and_file() 
 	root.free()
 
 
+func test_commit_editor_with_undo_validation_failure_leaves_no_undo_action() -> void:
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var generated_path := _temp_root + "generated/validation_undo_blocks.gd"
+	var undo_redo := UndoRedo.new()
+	var failed: Dictionary = Applier.commit_editor_with_undo(
+		block_code,
+		block_script,
+		_ast_list_with_print("Ignored", false),
+		"res://tests/test_scene.tscn",
+		undo_redo,
+		false,
+		_temp_root,
+		generated_path
+	)
+	assert_true(not failed["ok"])
+	assert_eq(failed["error_code"], "validation_failed")
+	assert_false(undo_redo.has_undo())
+	assert_false(undo_redo.undo())
+	assert_false(FileAccess.file_exists(generated_path))
+	assert_eq(target.get_script(), null)
+	assert_eq(block_script.generated_script, "")
+	assert_eq(block_script.generated_script_path, "")
+	assert_eq(block_script.generated_script_body_hash, "")
+	assert_eq(block_script.generated_base_script_path, "")
+	undo_redo.free()
+	root.free()
+
+
 func test_commit_editor_requires_confirmation_for_edited_generated_file() -> void:
 	var setup := _make_target()
 	var root: Node = setup[0]

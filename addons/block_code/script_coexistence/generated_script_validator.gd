@@ -25,11 +25,21 @@ static func validate_result(result, context) -> Dictionary:
 	var signal_hooks = result.get("signal_hooks")
 	if signal_hooks is Dictionary and context != null:
 		for signal_name in signal_hooks:
-			var args: Array = signal_hooks[signal_name]
-			var signal_errors: Array = validate_signal(
-				str(signal_name), context, args.size()
-			)
-			errors.append_array(signal_errors)
+			var signal_key := str(signal_name)
+			var hook_name := "_flowblocks_on_%s" % signal_key
+			var actual_arity := _extract_hook_arg_count(source, hook_name)
+			if actual_arity < 0:
+				errors.append(
+					_error(
+						"semantic_signal",
+						"missing_signal_hook",
+						"Generated script is missing signal hook '%s'." % hook_name,
+						signal_key
+					)
+				)
+				errors.append_array(validate_signal(signal_key, context))
+				continue
+			errors.append_array(validate_signal(signal_key, context, actual_arity))
 
 	if context != null:
 		var base_methods := {}
@@ -115,7 +125,26 @@ static func validate_extends_target(context) -> Array:
 					extends_target
 				)
 			)
+	elif not _extends_class_exists(extends_target):
+		errors.append(
+			_error(
+				"semantic_extends",
+				"invalid_extends_target",
+				"The extends target class does not exist: %s" % extends_target,
+				extends_target
+			)
+		)
 	return errors
+
+
+static func _extends_class_exists(class_name_value: String) -> bool:
+	if ClassDB.class_exists(class_name_value):
+		return true
+	if ProjectSettings.has_method("get_global_class_list"):
+		for entry in ProjectSettings.get_global_class_list():
+			if entry is Dictionary and str(entry.get("class", "")) == class_name_value:
+				return true
+	return false
 
 
 static func validate_signal(signal_name: String, context, handler_arg_count: int = -1) -> Array:
@@ -191,41 +220,133 @@ static func combine_errors(error_groups: Array) -> Array:
 static func _validate_super_calls(source: String, base_methods: Dictionary) -> Array:
 	var errors: Array = []
 	var seen := {}
+	for method_name in _find_super_calls(source):
+		if method_name.is_empty() or base_methods.has(method_name):
+			continue
+		if seen.has(method_name):
+			continue
+		seen[method_name] = true
+		errors.append(
+			_error(
+				"semantic_super",
+				"invalid_super",
+				"Generated super call targets '%s', which is not defined in the base script chain." % method_name,
+				method_name
+			)
+		)
+	return errors
+
+
+static func _find_super_calls(source: String) -> Array[String]:
+	var calls: Array[String] = []
+	var index := 0
+	var length := source.length()
+	while index < length:
+		var character := source[index]
+		if character == "#":
+			while index < length and source[index] != "\n":
+				index += 1
+			continue
+		if character == "\"" or character == "'":
+			index = _skip_string_literal(source, index, character)
+			continue
+		if (
+			character == "s"
+			and source.substr(index, 5) == "super"
+			and (index == 0 or not _is_identifier_char(source[index - 1]))
+			and (index + 5 >= length or not _is_identifier_char(source[index + 5]))
+		):
+			var cursor := index + 5
+			while cursor < length and (source[cursor] == " " or source[cursor] == "\t"):
+				cursor += 1
+			if cursor < length and source[cursor] == ".":
+				cursor += 1
+				while cursor < length and (source[cursor] == " " or source[cursor] == "\t"):
+					cursor += 1
+				var start := cursor
+				while cursor < length and _is_identifier_char(source[cursor]):
+					cursor += 1
+				if cursor > start:
+					calls.append(source.substr(start, cursor - start))
+					index = cursor
+					continue
+		index += 1
+	return calls
+
+
+static func _skip_string_literal(source: String, start: int, quote: String) -> int:
+	var length := source.length()
+	var is_triple := (
+		start + 2 < length
+		and source[start + 1] == quote
+		and source[start + 2] == quote
+	)
+	var index := start + (3 if is_triple else 1)
+	while index < length:
+		if source[index] == "\\":
+			index += 2
+			continue
+		if is_triple:
+			if index + 2 < length and source[index] == quote and source[index + 1] == quote and source[index + 2] == quote:
+				return index + 3
+			index += 1
+			continue
+		if source[index] == quote:
+			return index + 1
+		if source[index] == "\n":
+			return index
+		index += 1
+	return length
+
+
+static func _is_identifier_char(character: String) -> bool:
+	return (
+		(character >= "a" and character <= "z")
+		or (character >= "A" and character <= "Z")
+		or (character >= "0" and character <= "9")
+		or character == "_"
+	)
+
+
+static func _extract_hook_arg_count(source: String, hook_name: String) -> int:
+	var needle := "func %s(" % hook_name
 	for line in source.split("\n"):
 		var stripped := line.strip_edges()
-		var search_offset := 0
-		while true:
-			var super_index := stripped.find("super.", search_offset)
-			if super_index == -1:
-				break
-			var start := super_index + 6
-			var end := start
-			while end < stripped.length():
-				var character := stripped.substr(end, 1)
-				if not (
-					(character >= "a" and character <= "z")
-					or (character >= "A" and character <= "Z")
-					or (character >= "0" and character <= "9")
-					or character == "_"
-				):
+		if not stripped.begins_with(needle):
+			continue
+		var open_index := stripped.find("(", needle.length() - 1)
+		if open_index == -1:
+			return -1
+		var depth := 1
+		var close_index := -1
+		var index := open_index + 1
+		while index < stripped.length():
+			var character := stripped[index]
+			if character == "(" or character == "[" or character == "{":
+				depth += 1
+			elif character == ")" or character == "]" or character == "}":
+				depth -= 1
+				if depth == 0:
+					close_index = index
 					break
-				end += 1
-			var method_name := stripped.substr(start, end - start)
-			search_offset = end
-			if method_name.is_empty() or base_methods.has(method_name):
-				continue
-			if seen.has(method_name):
-				continue
-			seen[method_name] = true
-			errors.append(
-				_error(
-					"semantic_super",
-					"invalid_super",
-					"Generated super call targets '%s', which is not defined in the base script chain." % method_name,
-					method_name
-				)
-			)
-	return errors
+			index += 1
+		if close_index == -1:
+			return -1
+		var inside := stripped.substr(open_index + 1, close_index - open_index - 1).strip_edges()
+		if inside.is_empty():
+			return 0
+		var count := 1
+		var nested_depth := 0
+		for char_index in range(inside.length()):
+			var character := inside[char_index]
+			if character == "(" or character == "[" or character == "{":
+				nested_depth += 1
+			elif character == ")" or character == "]" or character == "}":
+				nested_depth -= 1
+			elif character == "," and nested_depth == 0:
+				count += 1
+		return count
+	return -1
 
 
 static func _validation_result(
