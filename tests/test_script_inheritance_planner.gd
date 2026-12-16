@@ -442,3 +442,34 @@ func test_block_code_warnings_report_ambiguous_state() -> void:
 			has_ambiguous = true
 	assert_true(has_ambiguous, str(warnings))
 	target.free()
+
+
+func test_block_code_warnings_allow_visual_on_top_without_class_name() -> void:
+	var user_path := _write_script(
+		"handwritten_no_class_name.gd",
+		"extends Node2D\n\nfunc player_action() -> void:\n\tpass\n"
+	)
+	var user_script = _load_script(user_path)
+	assert_not_null(user_script)
+	assert_true(StringName(user_script.get_global_name()).is_empty())
+	var target := Node2D.new()
+	target.set_script(user_script)
+	var block_code = BlockCode.new()
+	block_code.name = "BlockCode"
+	block_code.block_script = _script("Node2D", 1)
+	target.add_child(block_code)
+
+	var plan: Dictionary = Planner.plan_for_node(
+		target, block_code.block_script, "res://scene.tscn"
+	)
+	assert_true(plan["ok"], str(plan["errors"]))
+	assert_eq(plan["mode"], Planner.Mode.VISUAL_ON_TOP)
+	assert_eq(plan["extends_target"], user_path)
+
+	var warnings: Array = block_code._get_configuration_warnings()
+	var claims_override := false
+	for warning in warnings:
+		if str(warning).to_lower().contains("override"):
+			claims_override = true
+	assert_true(not claims_override, str(warnings))
+	target.free()

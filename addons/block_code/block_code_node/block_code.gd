@@ -88,7 +88,18 @@ func _get_configuration_warnings():
 		return warnings
 	if parent_node is BlockCode:
 		warnings.append("The parent must not be a BlockCode.")
-	if parent_node.script:
+	var plan: Dictionary = ScriptInheritancePlanner.plan_for_node(
+		parent_node, block_script, _get_scene_path_for_plan()
+	)
+	var has_safe_existing_script_mode := false
+	if bool(plan.get("ok", false)):
+		var plan_mode: int = int(plan.get("mode", ScriptInheritancePlanner.Mode.LEGACY))
+		has_safe_existing_script_mode = (
+			plan_mode == ScriptInheritancePlanner.Mode.DIRECT
+			or plan_mode == ScriptInheritancePlanner.Mode.VISUAL_ON_TOP
+			or plan_mode == ScriptInheritancePlanner.Mode.USER_EXTENDS_GENERATED
+		)
+	if parent_node.script and not has_safe_existing_script_mode:
 		var parent_script_name: StringName = parent_node.script.get_global_name()
 		if not (parent_script_name and block_script and parent_script_name == block_script.script_inherits):
 			warnings.append("This BlockCode will override the existing script in the parent node.")
@@ -97,9 +108,6 @@ func _get_configuration_warnings():
 	if block_script and _get_custom_or_native_class(parent_node) != block_script.script_inherits:
 		var warning = "The parent is not a %s. Create a new BlockCode node and reattach." % block_script.script_inherits
 		warnings.append(warning)
-	var plan: Dictionary = ScriptInheritancePlanner.plan_for_node(
-		parent_node, block_script, _get_scene_path_for_plan()
-	)
 	for plan_warning in plan.get("warnings", []):
 		if not warnings.has(plan_warning):
 			warnings.append(plan_warning)
