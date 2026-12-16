@@ -200,6 +200,13 @@ runtime script application:
   by `@flowblocks-header-sha256`; editing source ID or hash metadata marks
   the file `user_modified` and requires confirmation. SHA-256 fields must be
   64 lowercase hex characters.
+- Ownership hardening: `write_validated()` rejects replacement when the existing
+  generated file's source ID differs from the incoming source ID, with error
+  code `SourceIdMismatch`. It creates no backup and does not modify the file.
+  `remove_generated()` accepts an optional expected source ID and rejects a
+  mismatch. `restore_previous()` deletes a newly created file only when it is a
+  valid generated file with the expected source ID; an unrelated or changed
+  file stays in place.
 - `BlockScriptSerialization`: optional metadata fields and helpers with
   backward-compatible defaults.
 - `CURRENT_DATA_VERSION` remains `0`. Bumping it now would mark saved scenes
@@ -487,8 +494,10 @@ their generated path is still empty. Old resources with empty path and version
 `GeneratedScriptStore` rules:
 
 1. If target exists and has no generated marker -> return collision error.
-2. If target exists with marker and stored body hash matches -> safe
-   regeneration.
+   If it is generated but its source ID differs from the incoming source ID ->
+   return `SourceIdMismatch` without backup or modification.
+2. If target exists with matching marker and source ID and the stored body
+   hash matches -> safe regeneration.
 3. If target exists with marker and body or header hash does not match ->
    **do not overwrite by default**. Return `UserModifiedConfirmationRequired`
    with `needs_confirmation = true`. The file stays intact. Only after the
@@ -503,7 +512,8 @@ their generated path is still empty. Old resources with empty path and version
    fails and report its path. [Verified on Linux 4.4; fallback paths tested
    with injected rename failures; Windows 4.6 behavior needs tests.]
 5. `restore_previous()` restores old content or removes a newly created file
-   for transactional rollback.
+   for transactional rollback. It removes a new file only when it is a valid
+   generated file with the expected source ID.
 
 ---
 
@@ -1222,7 +1232,8 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
       wrapping.
 - [x] Path generation is deterministic, collision-safe across case-insensitive
       filesystems, and rejects unsaved scenes.
-- [x] Store refuses to overwrite files without the generated marker.
+- [x] Store refuses to overwrite files without the generated marker or with a
+      different generated source ID.
 - [x] User-edited generated files are backed up before replacement.
 - [x] Atomic write failure leaves the old file intact.
 - [x] Missing/corrupted file policy is tested.
@@ -1230,7 +1241,9 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
       version 0.
 - [x] User-modified generated files require confirmation; backup occurs only
       after confirmation.
-- [x] `restore_previous()` supports transactional rollback of generated files.
+- [x] `restore_previous()` supports transactional rollback of generated files
+      and refuses to delete unrelated or replaced files.
+- [x] `remove_generated()` rejects removal with a mismatched expected source ID.
 - [x] No production caller switches to the new store before 3B/3C.
 - [x] `BlockCode`, `MainPanel`, and runtime script application remain unchanged.
 
@@ -1400,4 +1413,6 @@ integrity hashing, platform-independent path hash suffixes, hardened verified
 atomic writes, and failure-path tests. No existing tests were modified,
 `BlockCode` and runtime script application were not changed, `project.godot`
 was not changed, and prototypes were not modified. Phase 3A was committed as
-`5f9efe0`; the review fixes are in the working tree.
+`5f9efe0`; the first review fixes are in `1046d54`. Final ownership
+hardening (source-ID checks on write, removal, and rollback deletion) is in the
+working tree.

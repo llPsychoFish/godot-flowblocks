@@ -5,6 +5,7 @@ const Identity = preload("res://addons/block_code/script_coexistence/generated_s
 const ERROR_OUTSIDE_MANAGED_ROOT := "OutsideManagedRoot"
 const ERROR_INVALID_GENERATED_SOURCE := "InvalidGeneratedSource"
 const ERROR_PATH_COLLISION := "PathCollision"
+const ERROR_SOURCE_ID_MISMATCH := "SourceIdMismatch"
 const ERROR_INVALID_EXISTING_HEADER := "InvalidExistingHeader"
 const ERROR_USER_MODIFIED_CONFIRMATION_REQUIRED := "UserModifiedConfirmationRequired"
 const ERROR_BACKUP_FAILED := "BackupFailed"
@@ -323,6 +324,13 @@ static func write_validated(
 					% normalized_path
 				)
 				return result
+			if existing.source_id != parsed.source_id:
+				result.error_code = ERROR_SOURCE_ID_MISMATCH
+				result.error = (
+					"Refusing to replace generated file owned by another source ID: %s"
+					% normalized_path
+				)
+				return result
 			var backup_result := backup(normalized_path)
 			if not backup_result.ok:
 				result.error_code = ERROR_BACKUP_FAILED
@@ -333,6 +341,13 @@ static func write_validated(
 				return result
 			result.ok = true
 			result.action = "replaced_user_modified"
+			return result
+		if existing.source_id != parsed.source_id:
+			result.error_code = ERROR_SOURCE_ID_MISMATCH
+			result.error = (
+				"Refusing to replace generated file owned by another source ID: %s"
+				% normalized_path
+			)
 			return result
 		if not _write_generated_file(normalized_path, source, result):
 			return result
@@ -346,21 +361,43 @@ static func write_validated(
 	return result
 
 
-static func restore_previous(path: String, previous_existed: bool, previous_source: String) -> Error:
+static func restore_previous(
+	path: String,
+	previous_existed: bool,
+	previous_source: String,
+	expected_source_id: String = "",
+) -> Error:
 	if previous_existed:
 		return write_atomic(path, previous_source)
 	if not FileAccess.file_exists(path):
 		return OK
+	var existing := read(path)
+	if not existing.exists or not existing.is_generated or not existing.valid_header:
+		return ERR_FILE_UNRECOGNIZED
+	if (
+		expected_source_id.is_empty()
+		or existing.source_id != expected_source_id
+	):
+		return ERR_INVALID_PARAMETER
 	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 
-static func remove_generated(path: String, expected_hash: String) -> Error:
+static func remove_generated(
+	path: String,
+	expected_hash: String,
+	expected_source_id: String = "",
+) -> Error:
 	if not FileAccess.file_exists(path):
 		return OK
 	var existing := read(path)
 	if not existing.exists or not existing.is_generated or not existing.valid_header:
 		return ERR_FILE_UNRECOGNIZED
 	if existing.body_hash != expected_hash:
+		return ERR_INVALID_PARAMETER
+	if (
+		not expected_source_id.is_empty()
+		and existing.source_id != expected_source_id
+	):
 		return ERR_INVALID_PARAMETER
 	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 

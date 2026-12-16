@@ -126,6 +126,41 @@ func test_write_validated_updates_unmodified_file() -> void:
 	assert_true(not _has_backup_file(path))
 
 
+func test_write_validated_rejects_different_source_id() -> void:
+	var path := _test_path()
+	var original := _generated_source("extends Node\n", "res://scene.tscn::Player")
+	Store.write_validated(path, original, false, _temp_root)
+	var replacement := _generated_source("extends Node\n", "res://scene.tscn::Other")
+	var result: Dictionary = Store.write_validated(path, replacement, false, _temp_root)
+	assert_true(not result["ok"])
+	assert_eq(result["error_code"], Store.ERROR_SOURCE_ID_MISMATCH)
+	assert_true(not result["needs_confirmation"])
+	assert_true(result["backup_path"] == "")
+	assert_eq(_read_text(path), original)
+	assert_true(not _has_backup_file(path))
+	assert_true(not FileAccess.file_exists(path + ".tmp"))
+
+	var forced: Dictionary = Store.write_validated(path, replacement, true, _temp_root)
+	assert_true(not forced["ok"])
+	assert_eq(forced["error_code"], Store.ERROR_SOURCE_ID_MISMATCH)
+	assert_eq(_read_text(path), original)
+	assert_true(not _has_backup_file(path))
+
+
+func test_write_validated_replaces_matching_source_id() -> void:
+	var path := _test_path()
+	var source_id := "res://scene.tscn::Player"
+	var original := _generated_source("extends Node\n", source_id)
+	var replacement := _generated_source(
+		"extends Node\n\nfunc _ready():\n\tprint('replacement')\n", source_id
+	)
+	Store.write_validated(path, original, false, _temp_root)
+	var result: Dictionary = Store.write_validated(path, replacement, false, _temp_root)
+	assert_true(result["ok"], result["error"])
+	assert_eq(result["action"], "updated")
+	assert_eq(_read_text(path), replacement)
+
+
 func test_handwritten_file_is_never_overwritten() -> void:
 	var path := _test_path()
 	var handwritten := "extends Node\n\nfunc user_code() -> void:\n\tpass\n"
@@ -230,8 +265,35 @@ func test_restore_previous_for_rollback() -> void:
 	var restore_update_error: Error = Store.restore_previous(path, true, old_source)
 	assert_eq(restore_update_error, OK)
 	assert_eq(_read_text(path), old_source)
-	var restore_create_error: Error = Store.restore_previous(path, false, "")
+	var restore_create_error: Error = Store.restore_previous(
+		path, false, "", "res://scene.tscn::Player"
+	)
 	assert_eq(restore_create_error, OK)
+	assert_true(not FileAccess.file_exists(path))
+
+
+func test_restore_previous_does_not_delete_unrelated_files() -> void:
+	var path := _test_path()
+	var own_source_id := "res://scene.tscn::Player"
+	var other_source := _generated_source("extends Node\n", "res://scene.tscn::Other")
+	Store.write_validated(path, other_source, false, _temp_root)
+	var mismatch_error: Error = Store.restore_previous(path, false, "", own_source_id)
+	assert_true(mismatch_error != OK)
+	assert_eq(_read_text(path), other_source)
+
+	var handwritten := "extends Node\n"
+	_write_text(path, handwritten)
+	var handwritten_error: Error = Store.restore_previous(path, false, "", own_source_id)
+	assert_true(handwritten_error != OK)
+	assert_eq(_read_text(path), handwritten)
+
+	var missing_owner_error: Error = Store.restore_previous(path, false, "")
+	assert_true(missing_owner_error != OK)
+	assert_eq(_read_text(path), handwritten)
+
+	var matching := _generated_source("extends Node\n", own_source_id)
+	_write_text(path, matching)
+	assert_eq(Store.restore_previous(path, false, "", own_source_id), OK)
 	assert_true(not FileAccess.file_exists(path))
 
 
@@ -243,7 +305,14 @@ func test_remove_generated_only_with_matching_hash() -> void:
 	var mismatch_error: Error = Store.remove_generated(path, "wrong-hash")
 	assert_true(mismatch_error != OK)
 	assert_true(FileAccess.file_exists(path))
-	var remove_error: Error = Store.remove_generated(path, body_hash)
+	var wrong_owner_error: Error = Store.remove_generated(
+		path, body_hash, "res://scene.tscn::Other"
+	)
+	assert_true(wrong_owner_error != OK)
+	assert_true(FileAccess.file_exists(path))
+	var remove_error: Error = Store.remove_generated(
+		path, body_hash, "res://scene.tscn::Player"
+	)
 	assert_eq(remove_error, OK)
 	assert_true(not FileAccess.file_exists(path))
 
