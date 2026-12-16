@@ -11,6 +11,8 @@ const Picker = preload("res://addons/block_code/ui/picker/picker.gd")
 const TitleBar = preload("res://addons/block_code/ui/title_bar/title_bar.gd")
 const TxUtils := preload("res://addons/block_code/translation/utils.gd")
 const VariableDefinition = preload("res://addons/block_code/code_generation/variable_definition.gd")
+const ScriptInheritancePlanner = preload("res://addons/block_code/script_coexistence/script_inheritance_planner.gd")
+const ScriptCoexistenceApplier = preload("res://addons/block_code/script_coexistence/script_coexistence_applier.gd")
 
 @onready var _context := BlockEditorContext.get_default()
 
@@ -148,7 +150,76 @@ func save_script():
 		return
 
 	var block_script: BlockScriptSerialization = _context.block_script
+	if ScriptInheritancePlanner.is_legacy(block_script):
+		_save_legacy_script(block_script, scene_node)
+		return
+	var ast_list = _block_canvas.generate_ast_list_from_current_window()
+	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
+	var result: Dictionary = ScriptCoexistenceApplier.commit_editor_with_undo(
+		_context.block_code_node, block_script, ast_list, scene_path, undo_redo, false
+	)
+	_handle_coexistence_save_result(
+		_context.block_code_node, block_script, ast_list, scene_path, result
+	)
 
+
+func _handle_coexistence_save_result(
+	block_code_node: BlockCode,
+	block_script: BlockScriptSerialization,
+	ast_list,
+	scene_path: String,
+	result: Dictionary
+) -> void:
+	if bool(result.get("needs_confirmation", false)):
+		var dialog = ConfirmationDialog.new()
+		dialog.dialog_text = str(result.get("error_text", "The generated script contains manual edits. Replace it and keep a backup?"))
+		EditorInterface.popup_dialog_centered(dialog)
+		dialog.confirmed.connect(
+			_confirm_replace_generated_script.bind(
+				block_code_node, block_script, ast_list, scene_path
+			)
+		)
+		dialog.canceled.connect(dialog.queue_free)
+		return
+	if not bool(result.get("ok", false)):
+		_show_save_errors(result)
+		return
+	EditorInterface.mark_scene_as_unsaved()
+
+
+func _confirm_replace_generated_script(
+	block_code_node: BlockCode,
+	block_script: BlockScriptSerialization,
+	ast_list,
+	scene_path: String
+) -> void:
+	var result: Dictionary = ScriptCoexistenceApplier.commit_editor_with_undo(
+		block_code_node, block_script, ast_list, scene_path, undo_redo, true
+	)
+	if bool(result.get("ok", false)):
+		EditorInterface.mark_scene_as_unsaved()
+	else:
+		_show_save_errors(result)
+
+
+func _show_save_errors(result: Dictionary) -> void:
+	var messages: Array[String] = []
+	for error in result.get("errors", []):
+		if error is Dictionary:
+			messages.append(str(error.get("message", "")))
+		else:
+			messages.append(str(error))
+	if messages.is_empty():
+		messages.append(str(result.get("error_text", "Could not save block script.")))
+	var dialog = AcceptDialog.new()
+	dialog.title = "FlowBlocks Save Failed"
+	dialog.dialog_text = "\n".join(messages)
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	EditorInterface.popup_dialog_centered(dialog)
+
+
+func _save_legacy_script(block_script: BlockScriptSerialization, scene_node: Node) -> void:
 	var resource_path_split = block_script.resource_path.split("::", true, 1)
 	var resource_scene = resource_path_split[0]
 

@@ -203,10 +203,18 @@ runtime script application:
 - Ownership hardening: `write_validated()` rejects replacement when the existing
   generated file's source ID differs from the incoming source ID, with error
   code `SourceIdMismatch`. It creates no backup and does not modify the file.
-  `remove_generated()` accepts an optional expected source ID and rejects a
-  mismatch. `restore_previous()` deletes a newly created file only when it is a
-  valid generated file with the expected source ID; an unrelated or changed
-  file stays in place.
+  `remove_generated()` requires a non-empty expected source ID and rejects a
+  missing or mismatched owner, or a user-modified generated file.
+  `restore_previous()` requires a non-empty expected source ID for both restore
+  and delete branches. It validates that `previous_source` is a valid generated
+  script owned by that ID with matching body and header hashes; a modified
+  snapshot is rejected with `ERR_INVALID_DATA`. When the target exists, it must
+  be a valid,
+  unmodified generated file with the same source ID and the exact expected
+  current source passed by the transaction. An unrelated, edited, or changed
+  file stays in place. `restore_previous()` and `remove_generated()` also
+  require the target path to be inside the managed root, with an optional
+  `managed_root` parameter for tests.
 - `BlockScriptSerialization`: optional metadata fields and helpers with
   backward-compatible defaults.
 - `CURRENT_DATA_VERSION` remains `0`. Bumping it now would mark saved scenes
@@ -512,8 +520,12 @@ their generated path is still empty. Old resources with empty path and version
    fails and report its path. [Verified on Linux 4.4; fallback paths tested
    with injected rename failures; Windows 4.6 behavior needs tests.]
 5. `restore_previous()` restores old content or removes a newly created file
-   for transactional rollback. It removes a new file only when it is a valid
-   generated file with the expected source ID.
+   for transactional rollback. Both branches require the expected source ID and
+   a path inside the managed root. A restore validates that the previous
+   generated source has matching body and header hashes. An existing target must
+   be a valid, unmodified generated file with the same source ID and the exact
+   expected current source, otherwise rollback refuses to write or delete.
+   `remove_generated()` applies the same managed-root check before deleting.
 
 ---
 
@@ -1015,15 +1027,15 @@ files, and custom node block systems.
 |---|---|---|---|
 | `addons/block_code/script_coexistence/generated_script_identity.gd` | `extends RefCounted` (no global `class_name` unless consistent with plugin style) | `is_generated_source`, `is_generated_script`, `chain_contains_generated`, `find_generated_scripts_in_chain`, `top_generated_script`, `parse_header`, `make_source`, `compute_body_hash`, `is_body_modified`, `generated_path_for`, `sanitize_node_path`, `is_managed_path` | 3A (implemented) |
 | `addons/block_code/script_coexistence/generated_script_store.gd` | `extends RefCounted` | `prepare_directory`, `read`, `write_atomic`, `write_validated`, `backup`, `restore_previous`, `remove_generated` | 3A (implemented) |
-| `addons/block_code/script_coexistence/script_inheritance_planner.gd` | `extends RefCounted` with `enum Mode` | `plan_for_node`, `detect_mode`, `resolve_extends_target`, `get_target_class_name`, `collect_base_method_names`, `validate_node_relationship` | 3B |
+| `addons/block_code/script_coexistence/script_inheritance_planner.gd` | `extends RefCounted` with `enum Mode` | `plan_for_node`, `detect_mode`, `resolve_extends_target`, `get_target_class_name`, `collect_base_method_names`, `validate_node_relationship` | 3B (implemented) |
 | `addons/block_code/script_coexistence/script_coexistence_migration.gd` | `extends RefCounted` | `is_legacy`, `plan_migration`, `migrate_on_save`, `detect_unsafe_state` | 3A/3B, verified 3F |
-| `addons/block_code/script_coexistence/generated_script_validator.gd` | `extends RefCounted` | `validate_source`, `validate_extends_target`, `validate_signal`, `validate_result`, `combine_errors` | 3D |
+| `addons/block_code/script_coexistence/generated_script_validator.gd` | `extends RefCounted` | `validate_source`, `validate_extends_target`, `validate_signal`, `validate_result`, `combine_errors` | 3C baseline, 3D full |
 | `addons/block_code/script_coexistence/member_collision_checker.gd` | `extends RefCounted` | `collect_base_members`, `collect_generated_members`, `find_collisions`, `format_errors` | 3E |
-| `addons/block_code/script_coexistence/script_coexistence_applier.gd` | `extends RefCounted` | `generate_for_block_code`, `commit_editor`, `apply_runtime`, `_snapshot_script_properties`, `_restore_script_properties`, `_attach_generated_script`, `_script_matches_mode` | 3C |
-| `addons/block_code/code_generation/script_generation_context.gd` | `extends RefCounted` | Data object: `extends_target`, `base_method_names`, `signal_signatures`, `source_id` | 3C |
-| `addons/block_code/code_generation/script_generation_result.gd` | `extends RefCounted` | Data object: `source`, `extends_target`, `declared_variables`, `declared_methods`, `lifecycle_wrappers`, `signal_hooks`, `errors` | 3C |
+| `addons/block_code/script_coexistence/script_coexistence_applier.gd` | `extends RefCounted` | `generate_for_block_code`, `commit_editor`, `apply_runtime`, `_snapshot_script_properties`, `_restore_script_properties`, `_attach_generated_script`, `_script_matches_mode` | 3C (implemented) |
+| `addons/block_code/code_generation/script_generation_context.gd` | `extends RefCounted` | Data object: `extends_target`, `base_method_names`, `signal_signatures`, `source_id` | 3C (implemented) |
+| `addons/block_code/code_generation/script_generation_result.gd` | `extends RefCounted` | Data object: `source`, `extends_target`, `declared_variables`, `declared_methods`, `lifecycle_wrappers`, `signal_hooks`, `errors` | 3C (implemented) |
 | `tests/test_generated_script_identity.gd` | GUT | identity/storage tests | 3F |
-| `tests/test_script_inheritance_planner.gd` | GUT | inheritance/detection tests | 3F |
+| `tests/test_script_inheritance_planner.gd` | GUT | inheritance/detection tests | 3B (implemented) |
 | `tests/test_script_generator_coexistence.gd` | GUT | generation golden tests | 3F |
 | `tests/test_signal_connections.gd` | GUT + fixtures | signal rules | 3F |
 | `tests/test_generated_script_validation.gd` | GUT | validation matrix | 3F |
@@ -1213,9 +1225,9 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 | Phase | Scope | Inputs | Exit criteria |
 |---|---|---|---|
 | **3A** (implemented in working tree) | Generated script identity, header, path, atomic store, user-edit confirmation gate, rollback restore, metadata fields; version bump deferred | Existing serialization + new identity/store modules | Identity/storage/metadata tests pass; no production caller switched yet |
-| **3B** | Inheritance planner, mode detection, BlockCode plan/warnings, legacy detection | 3A + existing `BlockCode` | All modes detect correctly; no files written on load; existing tests pass |
-| **3C** | Generator hooks/wrappers, conditional `super`, signal connections in `_ready`, applier editor/runtime paths, hook docs | 3A, 3B | New generation output and runtime/editor apply tests pass; legacy fallback works |
-| **3D** | In-memory parse validation, semantic checks, error representation, editor error display | 3B, 3C | Invalid code/signals/arity/super block save and preserve previous script |
+| **3B** (implemented in working tree) | Inheritance planner, mode detection, BlockCode plan/warnings, legacy detection | 3A + existing `BlockCode` | All modes detect correctly; no files written on load; existing tests pass |
+| **3C** (implemented in working tree) | Generator hooks/wrappers, conditional `super`, signal connections in `_ready`, applier editor/runtime paths, hook docs | 3A, 3B | New generation output and runtime/editor apply tests pass; legacy fallback works |
+| **3D** (implemented in working tree) | In-memory parse validation, semantic checks, error representation, editor error display | 3B, 3C | Invalid code/signals/arity/super block save and preserve previous script |
 | **3E** | Collision checker and generation block on collisions | 3B, 3C | Collision matrix tests pass; no silent shadowing |
 | **3F** | GUT regression suite, prototype CI runners, migration verification, example checks, test updates, mandatory exported-game test | 3A–3E | All tests, prototypes, examples, migration cases, and exported-game test pass on 4.4; 4.6 status reported |
 
@@ -1241,57 +1253,71 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
       version 0.
 - [x] User-modified generated files require confirmation; backup occurs only
       after confirmation.
-- [x] `restore_previous()` supports transactional rollback of generated files
-      and refuses to delete unrelated or replaced files.
-- [x] `remove_generated()` rejects removal with a mismatched expected source ID.
+- [x] `restore_previous()` supports transactional rollback of generated files,
+      validates previous source ownership and snapshot hashes, and refuses to
+      overwrite or delete unrelated, edited, invalid, or changed files.
+- [x] `remove_generated()` requires an expected source ID and rejects removal
+      when it is missing or does not match, or when the generated file was
+      modified (including a header-hash-only edit).
+- [x] `restore_previous()` and `remove_generated()` refuse paths outside the
+      managed generated-script root.
 - [x] No production caller switches to the new store before 3B/3C.
 - [x] `BlockCode`, `MainPanel`, and runtime script application remain unchanged.
 
 ### Phase 3B — Inheritance integration
 
-- [ ] DIRECT, USER_EXTENDS_GENERATED, VISUAL_ON_TOP, and LEGACY modes detect
+- [x] DIRECT, USER_EXTENDS_GENERATED, VISUAL_ON_TOP, and LEGACY modes detect
       correctly for all node script states.
-- [ ] Visual-on-top uses the existing handwritten script path as `extends`.
-- [ ] Custom base chain methods/properties remain available.
-- [ ] Existing generated scripts are never wrapped again.
-- [ ] Base method collection uses `get_script_method_list()`, not ClassDB
+- [x] Visual-on-top uses the existing handwritten script path as `extends`.
+- [x] Custom base chain methods/properties remain available.
+- [x] Existing generated scripts are never wrapped again.
+- [x] Base method collection uses `get_script_method_list()`, not ClassDB
       virtual checks.
-- [ ] `BlockCode._get_configuration_warnings()` reports unsaved/missing/
+- [x] `BlockCode._get_configuration_warnings()` reports unsaved/missing/
       ambiguous states.
-- [ ] Legacy detection does not write files on load.
-- [ ] Existing GUT tests and prototypes pass.
+- [x] Legacy detection does not write files on load.
+- [x] Existing GUT tests and prototypes pass.
 
 ### Phase 3C — Lifecycle and signal handling
 
-- [ ] Generated output has no `_init()` signal connection.
-- [ ] `_ready()` wrapper emits base `super._ready()` when defined, then
+- [x] Generated output has no `_init()` signal connection.
+- [x] `_ready()` wrapper emits base `super._ready()` when defined, then
       `_flowblocks_connect_signals()`, then `_flowblocks_on_ready()` when
       present.
-- [ ] `_process` and `_physics_process` wrappers appear only when needed and
+- [x] `_process` and `_physics_process` wrappers appear only when needed and
       call conditional `super`.
-- [ ] Generated hooks call conditional `super._flowblocks_on_*`.
-- [ ] Signal connections target `_flowblocks_on_<signal>` directly and use
+- [x] Generated hooks call conditional `super._flowblocks_on_*`.
+- [x] Signal connections target `_flowblocks_on_<signal>` directly and use
       `has_signal` + `is_connected` guards.
-- [ ] Multiple entries for one event combine into one hook.
-- [ ] Tree re-entry does not duplicate connections or delivery.
-- [ ] Editor save uses Generate -> Validate -> Save -> Apply.
-- [ ] Runtime skips script replacement when attachment is already correct.
-- [ ] Exported/script properties are preserved across apply.
-- [ ] Legacy version-0 runtime fallback still works.
-- [ ] Hook API and raw override limitation are documented.
+- [x] Multiple entries for one event combine into one hook.
+- [x] Tree re-entry does not duplicate connections or delivery.
+- [x] Editor save uses Generate -> Validate -> Save -> Apply.
+- [x] Editor save commits one UndoRedo action; undo and redo restore the
+      generated file, target script, script properties, and serialization
+      metadata together. A failed transaction restores the previous state and
+      leaves no misleading UndoRedo action.
+- [x] Runtime skips script replacement only when the attached generated
+      script marker, path, source ID, and body hash match the current source.
+- [x] In USER_EXTENDS_GENERATED, regeneration refreshes the attached
+      generated base and keeps the user script as the top-level script.
+- [x] Exported/script properties are preserved across apply.
+- [x] Legacy version-0 runtime fallback still works.
+- [x] Hook API and raw override limitation are documented.
 
 ### Phase 3D — Validation
 
-- [ ] In-memory `GDScript.reload()` checks run before save/apply.
-- [ ] Parse errors, missing extends, cycles, static type errors, and direct
+- [x] In-memory `GDScript.reload()` checks run before save/apply.
+- [x] Parse errors, missing extends, cycles, static type errors, and direct
       missing signal access are rejected.
-- [ ] Semantic checks reject missing signals, wrong handler arity, invalid
-      `super`, and invalid extends targets.
-- [ ] Validation result includes categories and messages; parser limitations
+- [x] Semantic checks reject missing signals, wrong handler arity, invalid
+      `super`, and invalid extends targets. `super` scanning ignores comments
+      and string literals.
+- [x] Validation result includes categories and messages; parser limitations
       are documented and not overstated.
-- [ ] Validation failure shows errors in editor and changes no file/script.
-- [ ] Write or apply failure rolls back previous file/script.
-- [ ] Validation failure leaves previous working script usable.
+- [x] Validation failure shows errors in editor and changes no file/script,
+      and creates no UndoRedo action.
+- [x] Write or apply failure rolls back previous file/script.
+- [x] Validation failure leaves previous working script usable.
 
 ### Phase 3E — Collision protection
 

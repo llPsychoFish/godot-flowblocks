@@ -365,41 +365,71 @@ static func restore_previous(
 	path: String,
 	previous_existed: bool,
 	previous_source: String,
-	expected_source_id: String = "",
+	expected_source_id: String,
+	expected_current_source: String = "",
+	managed_root: String = Identity.GENERATED_ROOT,
 ) -> Error:
-	if previous_existed:
-		return write_atomic(path, previous_source)
-	if not FileAccess.file_exists(path):
-		return OK
-	var existing := read(path)
-	if not existing.exists or not existing.is_generated or not existing.valid_header:
-		return ERR_FILE_UNRECOGNIZED
-	if (
-		expected_source_id.is_empty()
-		or existing.source_id != expected_source_id
-	):
+	if path.is_empty():
 		return ERR_INVALID_PARAMETER
-	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	var normalized_path := path.simplify_path()
+	if not Identity.is_managed_path(normalized_path, managed_root):
+		return ERR_INVALID_PARAMETER
+	if expected_source_id.is_empty():
+		return ERR_INVALID_PARAMETER
+	if previous_existed:
+		var previous := Identity.parse_header(previous_source)
+		if not previous.is_generated or not previous.valid or not previous.supported:
+			return ERR_FILE_UNRECOGNIZED
+		if not previous.body_hash_matches or not previous.header_hash_matches:
+			return ERR_INVALID_DATA
+		if previous.source_id != expected_source_id:
+			return ERR_INVALID_PARAMETER
+	var current_exists := FileAccess.file_exists(normalized_path)
+	if current_exists:
+		var existing := read(normalized_path)
+		if not existing.exists or not existing.is_generated or not existing.valid_header:
+			return ERR_FILE_UNRECOGNIZED
+		if existing.source_id != expected_source_id:
+			return ERR_INVALID_PARAMETER
+		if existing.user_modified:
+			return ERR_INVALID_PARAMETER
+		if (
+			expected_current_source.is_empty()
+			or existing.source != expected_current_source
+		):
+			return ERR_INVALID_PARAMETER
+	if previous_existed:
+		return write_atomic(normalized_path, previous_source)
+	if not current_exists:
+		return OK
+	return DirAccess.remove_absolute(ProjectSettings.globalize_path(normalized_path))
 
 
 static func remove_generated(
 	path: String,
 	expected_hash: String,
-	expected_source_id: String = "",
+	expected_source_id: String,
+	managed_root: String = Identity.GENERATED_ROOT,
 ) -> Error:
-	if not FileAccess.file_exists(path):
+	if path.is_empty():
+		return ERR_INVALID_PARAMETER
+	var normalized_path := path.simplify_path()
+	if not Identity.is_managed_path(normalized_path, managed_root):
+		return ERR_INVALID_PARAMETER
+	if expected_source_id.is_empty():
+		return ERR_INVALID_PARAMETER
+	if not FileAccess.file_exists(normalized_path):
 		return OK
-	var existing := read(path)
+	var existing := read(normalized_path)
 	if not existing.exists or not existing.is_generated or not existing.valid_header:
 		return ERR_FILE_UNRECOGNIZED
+	if existing.user_modified:
+		return ERR_INVALID_PARAMETER
 	if existing.body_hash != expected_hash:
 		return ERR_INVALID_PARAMETER
-	if (
-		not expected_source_id.is_empty()
-		and existing.source_id != expected_source_id
-	):
+	if existing.source_id != expected_source_id:
 		return ERR_INVALID_PARAMETER
-	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	return DirAccess.remove_absolute(ProjectSettings.globalize_path(normalized_path))
 
 
 static func _write_generated_file(path: String, source: String, result: Dictionary) -> bool:

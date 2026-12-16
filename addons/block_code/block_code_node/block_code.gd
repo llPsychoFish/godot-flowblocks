@@ -4,6 +4,8 @@ class_name BlockCode
 extends Node
 
 const TxUtils := preload("res://addons/block_code/translation/utils.gd")
+const ScriptInheritancePlanner := preload("res://addons/block_code/script_coexistence/script_inheritance_planner.gd")
+const ScriptCoexistenceApplier := preload("res://addons/block_code/script_coexistence/script_coexistence_applier.gd")
 
 @export var block_script: BlockScriptSerialization = null:
 	set = _set_block_script
@@ -53,6 +55,31 @@ func _update_parent_script():
 	if Engine.is_editor_hint():
 		push_error("Updating the parent script must happen in game.")
 		return
+	if block_script == null:
+		push_error("BlockCode has no block script to apply.")
+		return
+	if ScriptInheritancePlanner.is_legacy(block_script):
+		_legacy_update_parent_script()
+		return
+	var result: Dictionary = ScriptCoexistenceApplier.apply_runtime(self)
+	if not bool(result.get("ok", false)):
+		push_error(
+			"FlowBlocks runtime apply failed: %s" % str(result.get("error_text", "unknown error"))
+		)
+
+
+func apply_coexistence_transaction(state: Dictionary, fallback_state: Dictionary = {}) -> bool:
+	var result: Dictionary = ScriptCoexistenceApplier.apply_editor_transaction_state(
+		state, fallback_state
+	)
+	set_meta(&"_flowblocks_last_transaction_result", result)
+	return bool(result.get("ok", false))
+
+
+func _legacy_update_parent_script():
+	if Engine.is_editor_hint():
+		push_error("Updating the parent script must happen in game.")
+		return
 
 	var parent: Node = get_parent()
 	var script := GDScript.new()
@@ -82,15 +109,44 @@ func _get_configuration_warnings():
 	var warnings = []
 	if self.owner == null:
 		warnings.append("A BlockCode must not be a root node.")
-	if get_parent() is BlockCode:
+	var parent_node: Node = get_parent()
+	if parent_node == null:
+		return warnings
+	if parent_node is BlockCode:
 		warnings.append("The parent must not be a BlockCode.")
-	if get_parent().script:
-		var parent_script_name: StringName = get_parent().script.get_global_name()
+	var plan: Dictionary = ScriptInheritancePlanner.plan_for_node(
+		parent_node, block_script, _get_scene_path_for_plan()
+	)
+	var has_safe_existing_script_mode := false
+	if bool(plan.get("ok", false)):
+		var plan_mode: int = int(plan.get("mode", ScriptInheritancePlanner.Mode.LEGACY))
+		has_safe_existing_script_mode = (
+			plan_mode == ScriptInheritancePlanner.Mode.DIRECT
+			or plan_mode == ScriptInheritancePlanner.Mode.VISUAL_ON_TOP
+			or plan_mode == ScriptInheritancePlanner.Mode.USER_EXTENDS_GENERATED
+		)
+	if parent_node.script and not has_safe_existing_script_mode:
+		var parent_script_name: StringName = parent_node.script.get_global_name()
 		if not (parent_script_name and block_script and parent_script_name == block_script.script_inherits):
 			warnings.append("This BlockCode will override the existing script in the parent node.")
-	if get_parent().find_children("*", "BlockCode", false).size() > 1:
+	if parent_node.find_children("*", "BlockCode", false).size() > 1:
 		warnings.append("The parent should only contain one BlockCode.")
-	if block_script and _get_custom_or_native_class(get_parent()) != block_script.script_inherits:
+	if block_script and _get_custom_or_native_class(parent_node) != block_script.script_inherits:
 		var warning = "The parent is not a %s. Create a new BlockCode node and reattach." % block_script.script_inherits
 		warnings.append(warning)
+	for plan_warning in plan.get("warnings", []):
+		if not warnings.has(plan_warning):
+			warnings.append(plan_warning)
+	for plan_error in plan.get("errors", []):
+		if not warnings.has(plan_error):
+			warnings.append(plan_error)
 	return warnings
+
+
+func _get_scene_path_for_plan() -> String:
+	var root: Node = self
+	while root != null and root.owner != null:
+		root = root.owner
+	if root != null and not root.scene_file_path.is_empty():
+		return root.scene_file_path
+	return ""

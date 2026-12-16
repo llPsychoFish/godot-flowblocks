@@ -526,6 +526,11 @@ func generate_script_from_current_window() -> String:
 	return ScriptGenerator.generate_script(_current_ast_list, _context.block_script)
 
 
+func generate_ast_list_from_current_window() -> ASTList:
+	rebuild_ast_list()
+	return _current_ast_list
+
+
 func _on_zoom_out_button_pressed() -> void:
 	if zoom > 0.2:
 		zoom /= ZOOM_FACTOR
