@@ -3,6 +3,7 @@ extends RefCounted
 const MARKER_PREFIX := "# @flowblocks-generated v"
 const SOURCE_PREFIX := "# @flowblocks-source: "
 const HASH_PREFIX := "# @flowblocks-body-sha256: "
+const HEADER_HASH_PREFIX := "# @flowblocks-header-sha256: "
 const FORMAT_VERSION := 1
 const GENERATED_ROOT := "res://generated/flowblocks/"
 
@@ -62,8 +63,9 @@ static func make_source(body: String, source_id: String) -> String:
 	var normalized_body := _normalize_newlines(body)
 	var safe_source_id := str(source_id).replace("\r", " ").replace("\n", " ")
 	var body_hash := compute_body_hash(normalized_body)
+	var header_hash := compute_header_hash(FORMAT_VERSION, safe_source_id, body_hash)
 	return (
-		"%s%d\n%s%s\n%s%s\n%s"
+		"%s%d\n%s%s\n%s%s\n%s%s\n%s"
 		% [
 			MARKER_PREFIX,
 			FORMAT_VERSION,
@@ -71,6 +73,8 @@ static func make_source(body: String, source_id: String) -> String:
 			safe_source_id,
 			HASH_PREFIX,
 			body_hash,
+			HEADER_HASH_PREFIX,
+			header_hash,
 			normalized_body,
 		]
 	)
@@ -84,22 +88,25 @@ static func parse_header(source: String) -> Dictionary:
 		"version": 0,
 		"source_id": "",
 		"stored_body_hash": "",
+		"stored_header_hash": "",
 		"body_hash": "",
+		"header_hash": "",
 		"body": "",
 		"body_hash_matches": false,
+		"header_hash_matches": false,
 		"error": "",
 	}
 	var normalized := _normalize_newlines(source)
 	var lines: Array[String] = []
 	var offset := 0
-	for _i in range(3):
+	for _i in range(4):
 		var newline_index := normalized.find("\n", offset)
 		if newline_index == -1:
 			lines.append(normalized.substr(offset))
 			offset = normalized.length()
-		else:
-			lines.append(normalized.substr(offset, newline_index - offset))
-			offset = newline_index + 1
+			break
+		lines.append(normalized.substr(offset, newline_index - offset))
+		offset = newline_index + 1
 	if lines.is_empty() or not lines[0].begins_with(MARKER_PREFIX):
 		result.error = "Not a FlowBlocks generated source."
 		return result
@@ -113,7 +120,7 @@ static func parse_header(source: String) -> Dictionary:
 	if not result.supported:
 		result.error = "Unsupported FlowBlocks generated format version: %d." % result.version
 		return result
-	if lines.size() < 3:
+	if lines.size() < 4:
 		result.error = "Incomplete FlowBlocks generated header."
 		return result
 	if not lines[1].begins_with(SOURCE_PREFIX):
@@ -122,23 +129,43 @@ static func parse_header(source: String) -> Dictionary:
 	if not lines[2].begins_with(HASH_PREFIX):
 		result.error = "Missing FlowBlocks body hash metadata."
 		return result
+	if not lines[3].begins_with(HEADER_HASH_PREFIX):
+		result.error = "Missing FlowBlocks header hash metadata."
+		return result
 	result.source_id = lines[1].substr(SOURCE_PREFIX.length())
 	result.stored_body_hash = lines[2].substr(HASH_PREFIX.length())
+	result.stored_header_hash = lines[3].substr(HEADER_HASH_PREFIX.length())
 	if result.source_id.is_empty():
 		result.error = "Empty FlowBlocks source metadata."
 		return result
 	if result.stored_body_hash.is_empty():
 		result.error = "Empty FlowBlocks body hash metadata."
 		return result
+	if result.stored_header_hash.is_empty():
+		result.error = "Empty FlowBlocks header hash metadata."
+		return result
+	if not _is_sha256_hex(result.stored_body_hash):
+		result.error = "Invalid FlowBlocks body hash metadata."
+		return result
+	if not _is_sha256_hex(result.stored_header_hash):
+		result.error = "Invalid FlowBlocks header hash metadata."
+		return result
 	result.body = normalized.substr(offset)
 	result.body_hash = compute_body_hash(result.body)
 	result.body_hash_matches = result.body_hash == result.stored_body_hash
+	result.header_hash = compute_header_hash(result.version, result.source_id, result.stored_body_hash)
+	result.header_hash_matches = result.header_hash == result.stored_header_hash
 	result.valid = true
 	return result
 
 
 static func compute_body_hash(body: String) -> String:
 	return _normalize_newlines(body).sha256_text()
+
+
+static func compute_header_hash(version: int, source_id: String, body_hash: String) -> String:
+	var payload := "v%d\n%s\n%s" % [version, source_id, body_hash]
+	return payload.sha256_text()
 
 
 static func is_body_modified(source: String) -> bool:
@@ -150,6 +177,23 @@ static func is_body_modified(source: String) -> bool:
 	if not parsed.valid:
 		return true
 	return not parsed.body_hash_matches
+
+
+static func is_header_modified(source: String) -> bool:
+	if not is_generated_source(source):
+		return false
+	var parsed := parse_header(source)
+	if not parsed.is_generated:
+		return false
+	if not parsed.valid:
+		return true
+	return not parsed.header_hash_matches
+
+
+static func is_modified(source: String) -> bool:
+	if not is_generated_source(source):
+		return false
+	return is_header_modified(source) or is_body_modified(source)
 
 
 static func generated_path_for(scene_path: String, node_path) -> Dictionary:
@@ -184,11 +228,10 @@ static func generated_path_for(scene_path: String, node_path) -> Dictionary:
 			if segment == ".." or segment.is_empty():
 				result.error = "Node path must not contain empty or parent segments."
 				return result
+	var source_id := "%s::%s" % [scene, raw_node_path]
 	var node_slug := sanitize_node_path(raw_node_path)
-	var raw_with_separators := raw_node_path.replace("/", "__")
-	if raw_node_path != "." and (node_slug != raw_with_separators or raw_node_path.contains("__")):
-		var suffix := raw_node_path.sha256_text().substr(0, 8)
-		node_slug = "%s_%s" % [node_slug, suffix]
+	var suffix := source_id.sha256_text().substr(0, 12)
+	node_slug = "%s_%s" % [node_slug, suffix]
 	var path_parts: Array[String] = [GENERATED_ROOT.trim_suffix("/")]
 	var scene_dir := relative_scene.get_base_dir()
 	if not scene_dir.is_empty() and scene_dir != ".":
@@ -197,7 +240,7 @@ static func generated_path_for(scene_path: String, node_path) -> Dictionary:
 	path_parts.append(node_slug + "_blocks.gd")
 	result.ok = true
 	result.path = "/".join(path_parts)
-	result.source_id = "%s::%s" % [scene, raw_node_path]
+	result.source_id = source_id
 	return result
 
 
@@ -236,6 +279,16 @@ static func is_managed_path(path: String, managed_root: String = GENERATED_ROOT)
 	if normalized_path == normalized_root:
 		return false
 	return normalized_path.begins_with(normalized_root)
+
+
+static func _is_sha256_hex(value: String) -> bool:
+	if value.length() != 64:
+		return false
+	for index in range(value.length()):
+		var character := value.substr(index, 1)
+		if not ((character >= "0" and character <= "9") or (character >= "a" and character <= "f")):
+			return false
+	return true
 
 
 static func _normalize_newlines(text: String) -> String:

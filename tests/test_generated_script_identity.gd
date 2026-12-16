@@ -57,8 +57,13 @@ func test_make_source_round_trip() -> void:
 	assert_eq(parsed["body"], body)
 	assert_eq(parsed["body_hash"], Identity.compute_body_hash(body))
 	assert_true(parsed["body_hash_matches"])
+	assert_eq(parsed["header_hash"].length(), 64)
+	assert_eq(parsed["stored_header_hash"], parsed["header_hash"])
+	assert_true(parsed["header_hash_matches"])
 	assert_eq(parsed["error"], "")
 	assert_true(not Identity.is_body_modified(source))
+	assert_true(not Identity.is_header_modified(source))
+	assert_true(not Identity.is_modified(source))
 
 
 func test_handwritten_source_is_not_generated() -> void:
@@ -78,7 +83,42 @@ func test_body_modified_detection() -> void:
 	var parsed: Dictionary = Identity.parse_header(edited)
 	assert_true(parsed["valid"])
 	assert_true(not parsed["body_hash_matches"])
+	assert_true(parsed["header_hash_matches"])
 	assert_true(Identity.is_body_modified(edited))
+	assert_true(not Identity.is_header_modified(edited))
+	assert_true(Identity.is_modified(edited))
+
+
+func test_header_metadata_edit_is_detected() -> void:
+	var source := Identity.make_source("extends Node\n", "res://scene.tscn::Player")
+	var edited := source.replace(
+		"# @flowblocks-source: res://scene.tscn::Player",
+		"# @flowblocks-source: res://scene.tscn::Other"
+	)
+	assert_true(Identity.is_generated_source(edited))
+	var parsed: Dictionary = Identity.parse_header(edited)
+	assert_true(parsed["valid"])
+	assert_true(parsed["body_hash_matches"])
+	assert_true(not parsed["header_hash_matches"])
+	assert_true(Identity.is_header_modified(edited))
+	assert_true(not Identity.is_body_modified(edited))
+	assert_true(Identity.is_modified(edited))
+
+
+func test_malformed_hash_metadata_is_invalid() -> void:
+	var malformed := (
+		"# @flowblocks-generated v1\n"
+		+ "# @flowblocks-source: res://scene.tscn::Player\n"
+		+ "# @flowblocks-body-sha256: not-a-sha256\n"
+		+ "# @flowblocks-header-sha256: also-not-a-sha256\n"
+		+ "extends Node\n"
+	)
+	assert_true(Identity.is_generated_source(malformed))
+	var parsed: Dictionary = Identity.parse_header(malformed)
+	assert_true(parsed["is_generated"])
+	assert_true(not parsed["valid"])
+	assert_true(parsed["error"].contains("hash"))
+	assert_true(Identity.is_modified(malformed))
 
 
 func test_crlf_header_and_body_are_normalized() -> void:
@@ -88,7 +128,8 @@ func test_crlf_header_and_body_are_normalized() -> void:
 	var parsed: Dictionary = Identity.parse_header(crlf_source)
 	assert_true(parsed["valid"])
 	assert_true(parsed["body_hash_matches"])
-	assert_true(not Identity.is_body_modified(crlf_source))
+	assert_true(parsed["header_hash_matches"])
+	assert_true(not Identity.is_modified(crlf_source))
 
 
 func test_unsupported_and_incomplete_headers() -> void:
@@ -150,16 +191,37 @@ func test_generated_path_is_deterministic() -> void:
 	var second: Dictionary = Identity.generated_path_for("res://levels/level_1.tscn", NodePath("Player/Hitbox"))
 	assert_true(first["ok"])
 	assert_eq(first["path"], second["path"])
-	assert_eq(first["path"], "res://generated/flowblocks/levels/level_1/Player__Hitbox_blocks.gd")
-	assert_eq(first["source_id"], "res://levels/level_1.tscn::Player/Hitbox")
+	var hitbox_source_id := "res://levels/level_1.tscn::Player/Hitbox"
+	assert_eq(first["source_id"], hitbox_source_id)
+	assert_eq(
+		first["path"],
+		(
+			"res://generated/flowblocks/levels/level_1/Player__Hitbox_%s_blocks.gd"
+			% hitbox_source_id.sha256_text().substr(0, 12)
+		)
+	)
 
 	var root_result: Dictionary = Identity.generated_path_for("res://levels/level_1.tscn", NodePath("."))
 	assert_true(root_result["ok"])
-	assert_eq(root_result["path"], "res://generated/flowblocks/levels/level_1/root_blocks.gd")
-	assert_eq(root_result["source_id"], "res://levels/level_1.tscn::.")
+	var root_source_id := "res://levels/level_1.tscn::."
+	assert_eq(root_result["source_id"], root_source_id)
+	assert_eq(
+		root_result["path"],
+		(
+			"res://generated/flowblocks/levels/level_1/root_%s_blocks.gd"
+			% root_source_id.sha256_text().substr(0, 12)
+		)
+	)
 
 	var top_level: Dictionary = Identity.generated_path_for("res://player.tscn", NodePath("Player"))
-	assert_eq(top_level["path"], "res://generated/flowblocks/player/Player_blocks.gd")
+	var top_level_source_id := "res://player.tscn::Player"
+	assert_eq(
+		top_level["path"],
+		(
+			"res://generated/flowblocks/player/Player_%s_blocks.gd"
+			% top_level_source_id.sha256_text().substr(0, 12)
+		)
+	)
 
 
 func test_sanitized_paths_do_not_collide() -> void:
@@ -176,6 +238,15 @@ func test_sanitized_paths_do_not_collide() -> void:
 	var space_path: String = Identity.generated_path_for("res://scene.tscn", NodePath("A B"))["path"]
 	var underscore_path: String = Identity.generated_path_for("res://scene.tscn", NodePath("A_B"))["path"]
 	assert_true(space_path != underscore_path)
+
+	var upper_node: String = Identity.generated_path_for("res://scene.tscn", NodePath("Player"))["path"]
+	var lower_node: String = Identity.generated_path_for("res://scene.tscn", NodePath("player"))["path"]
+	assert_true(upper_node != lower_node)
+	assert_true(upper_node.to_lower() != lower_node.to_lower())
+
+	var upper_scene: String = Identity.generated_path_for("res://Level.tscn", NodePath("Player"))["path"]
+	var lower_scene: String = Identity.generated_path_for("res://level.tscn", NodePath("Player"))["path"]
+	assert_true(upper_scene.to_lower() != lower_scene.to_lower())
 
 
 func test_invalid_scene_and_node_paths() -> void:
