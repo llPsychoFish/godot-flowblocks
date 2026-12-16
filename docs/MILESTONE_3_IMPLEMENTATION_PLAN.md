@@ -1027,7 +1027,7 @@ files, and custom node block systems.
 |---|---|---|---|
 | `addons/block_code/script_coexistence/generated_script_identity.gd` | `extends RefCounted` (no global `class_name` unless consistent with plugin style) | `is_generated_source`, `is_generated_script`, `chain_contains_generated`, `find_generated_scripts_in_chain`, `top_generated_script`, `parse_header`, `make_source`, `compute_body_hash`, `is_body_modified`, `generated_path_for`, `sanitize_node_path`, `is_managed_path` | 3A (implemented) |
 | `addons/block_code/script_coexistence/generated_script_store.gd` | `extends RefCounted` | `prepare_directory`, `read`, `write_atomic`, `write_validated`, `backup`, `restore_previous`, `remove_generated` | 3A (implemented) |
-| `addons/block_code/script_coexistence/script_inheritance_planner.gd` | `extends RefCounted` with `enum Mode` | `plan_for_node`, `detect_mode`, `resolve_extends_target`, `get_target_class_name`, `collect_base_method_names`, `validate_node_relationship` | 3B |
+| `addons/block_code/script_coexistence/script_inheritance_planner.gd` | `extends RefCounted` with `enum Mode` | `plan_for_node`, `detect_mode`, `resolve_extends_target`, `get_target_class_name`, `collect_base_method_names`, `validate_node_relationship` | 3B (implemented) |
 | `addons/block_code/script_coexistence/script_coexistence_migration.gd` | `extends RefCounted` | `is_legacy`, `plan_migration`, `migrate_on_save`, `detect_unsafe_state` | 3A/3B, verified 3F |
 | `addons/block_code/script_coexistence/generated_script_validator.gd` | `extends RefCounted` | `validate_source`, `validate_extends_target`, `validate_signal`, `validate_result`, `combine_errors` | 3D |
 | `addons/block_code/script_coexistence/member_collision_checker.gd` | `extends RefCounted` | `collect_base_members`, `collect_generated_members`, `find_collisions`, `format_errors` | 3E |
@@ -1035,7 +1035,7 @@ files, and custom node block systems.
 | `addons/block_code/code_generation/script_generation_context.gd` | `extends RefCounted` | Data object: `extends_target`, `base_method_names`, `signal_signatures`, `source_id` | 3C |
 | `addons/block_code/code_generation/script_generation_result.gd` | `extends RefCounted` | Data object: `source`, `extends_target`, `declared_variables`, `declared_methods`, `lifecycle_wrappers`, `signal_hooks`, `errors` | 3C |
 | `tests/test_generated_script_identity.gd` | GUT | identity/storage tests | 3F |
-| `tests/test_script_inheritance_planner.gd` | GUT | inheritance/detection tests | 3F |
+| `tests/test_script_inheritance_planner.gd` | GUT | inheritance/detection tests | 3B (implemented) |
 | `tests/test_script_generator_coexistence.gd` | GUT | generation golden tests | 3F |
 | `tests/test_signal_connections.gd` | GUT + fixtures | signal rules | 3F |
 | `tests/test_generated_script_validation.gd` | GUT | validation matrix | 3F |
@@ -1225,7 +1225,7 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 | Phase | Scope | Inputs | Exit criteria |
 |---|---|---|---|
 | **3A** (implemented in working tree) | Generated script identity, header, path, atomic store, user-edit confirmation gate, rollback restore, metadata fields; version bump deferred | Existing serialization + new identity/store modules | Identity/storage/metadata tests pass; no production caller switched yet |
-| **3B** | Inheritance planner, mode detection, BlockCode plan/warnings, legacy detection | 3A + existing `BlockCode` | All modes detect correctly; no files written on load; existing tests pass |
+| **3B** (implemented in working tree) | Inheritance planner, mode detection, BlockCode plan/warnings, legacy detection | 3A + existing `BlockCode` | All modes detect correctly; no files written on load; existing tests pass |
 | **3C** | Generator hooks/wrappers, conditional `super`, signal connections in `_ready`, applier editor/runtime paths, hook docs | 3A, 3B | New generation output and runtime/editor apply tests pass; legacy fallback works |
 | **3D** | In-memory parse validation, semantic checks, error representation, editor error display | 3B, 3C | Invalid code/signals/arity/super block save and preserve previous script |
 | **3E** | Collision checker and generation block on collisions | 3B, 3C | Collision matrix tests pass; no silent shadowing |
@@ -1266,17 +1266,17 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 
 ### Phase 3B — Inheritance integration
 
-- [ ] DIRECT, USER_EXTENDS_GENERATED, VISUAL_ON_TOP, and LEGACY modes detect
+- [x] DIRECT, USER_EXTENDS_GENERATED, VISUAL_ON_TOP, and LEGACY modes detect
       correctly for all node script states.
-- [ ] Visual-on-top uses the existing handwritten script path as `extends`.
-- [ ] Custom base chain methods/properties remain available.
-- [ ] Existing generated scripts are never wrapped again.
-- [ ] Base method collection uses `get_script_method_list()`, not ClassDB
+- [x] Visual-on-top uses the existing handwritten script path as `extends`.
+- [x] Custom base chain methods/properties remain available.
+- [x] Existing generated scripts are never wrapped again.
+- [x] Base method collection uses `get_script_method_list()`, not ClassDB
       virtual checks.
-- [ ] `BlockCode._get_configuration_warnings()` reports unsaved/missing/
+- [x] `BlockCode._get_configuration_warnings()` reports unsaved/missing/
       ambiguous states.
-- [ ] Legacy detection does not write files on load.
-- [ ] Existing GUT tests and prototypes pass.
+- [x] Legacy detection does not write files on load.
+- [x] Existing GUT tests and prototypes pass.
 
 ### Phase 3C — Lifecycle and signal handling
 
