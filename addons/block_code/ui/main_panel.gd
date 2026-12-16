@@ -235,7 +235,7 @@ func _migrate_legacy_script(
 		var result := {
 			"ok": false,
 			"errors": unsafe.get("errors", []),
-			"error_text": str(unsafe.get("errors", [""]).front() if unsafe.get("errors", []).size() > 0 else "Unsafe migration state.",
+			"error_text": str(unsafe.get("errors", [""]).front()) if unsafe.get("errors", []).size() > 0 else "Unsafe migration state.",
 		}
 		_show_save_errors(result)
 		return

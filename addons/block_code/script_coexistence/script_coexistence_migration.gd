@@ -11,7 +11,7 @@ static func is_legacy(block_script) -> bool:
 
 
 static func detect_unsafe_state(block_code_node, block_script, scene_path: String = "") -> Dictionary:
-	var result := {"ok": true, "errors": []}
+	var result := {"ok": true, "errors": [], "ambiguous": false}
 	if block_code_node == null:
 		result["ok"] = false
 		result["errors"].append("BlockCode node is missing.")
@@ -34,14 +34,35 @@ static func detect_unsafe_state(block_code_node, block_script, scene_path: Strin
 		result["errors"].append("BlockScriptSerialization is missing.")
 		return result
 	var top_script = target.get_script()
-	if top_script != null and top_script is GDScript:
-		var source: String = top_script.get_source_code()
+	var scripts_to_check: Array = []
+	var current_script = top_script
+	var visited := {}
+	while current_script != null and current_script is GDScript:
+		var instance_id: int = current_script.get_instance_id()
+		if visited.has(instance_id):
+			break
+		visited[instance_id] = true
+		scripts_to_check.append(current_script)
+		if current_script.has_method("get_base_script"):
+			current_script = current_script.get_base_script()
+		else:
+			current_script = null
+	for script in scripts_to_check:
+		var source: String = script.get_source_code()
 		if Identity.is_generated_source(source):
 			var parsed: Dictionary = Identity.parse_header(source)
 			if not bool(parsed.get("valid", false)) or not bool(parsed.get("supported", false)):
 				result["ok"] = false
+				result["ambiguous"] = true
 				result["errors"].append("The parent script looks generated but has an invalid header.")
 				return result
+		elif _looks_generated_source(source):
+			result["ok"] = false
+			result["ambiguous"] = true
+			result["errors"].append(
+				"The parent script looks generated but has no valid FlowBlocks header (ambiguous migration state)."
+			)
+			return result
 	var relationship := Planner.validate_node_relationship(target)
 	if not bool(relationship.get("ok", true)):
 		result["ok"] = false
@@ -106,6 +127,17 @@ static func migrate_on_save(
 		Callable(),
 		true
 	)
+
+
+static func _looks_generated_source(source: String) -> bool:
+	var normalized := source.replace("\r\n", "\n").replace("\r", "\n")
+	if normalized.begins_with("# @flowblocks-generated"):
+		return true
+	if normalized.contains("# @flowblocks-"):
+		return true
+	if normalized.contains("_flowblocks_"):
+		return true
+	return false
 
 
 static func _first_message(errors: Array) -> String:

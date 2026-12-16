@@ -181,8 +181,8 @@ func test_migration_preserves_handwritten_script() -> void:
 	var plan: Dictionary = result["plan"]
 	assert_eq(int(plan["mode"]), Planner.Mode.VISUAL_ON_TOP)
 	assert_eq(str(target.get_script().resource_path), generated_path)
+	assert_eq(str(target.get_script().get_base_script().resource_path), user_path)
 	assert_eq(target.health, 7)
-	assert_true(target.has_method("health") == false or true)
 	root.free()
 
 
@@ -228,10 +228,49 @@ func test_migration_refuses_generated_looking_parent_without_header() -> void:
 	var unsafe := Migration.detect_unsafe_state(
 		block_code, legacy_script, "res://tests/test_scene.tscn"
 	)
-	# fake script has _flowblocks_ name but no header; detect should flag? 
-	# Our detect checks generated source validity only if is_generated_source.
-	# fake source is not generated source, so not flagged. Ensure no crash.
-	assert_true(unsafe.has("ok"))
+	assert_false(bool(unsafe.get("ok", true)))
+	assert_true(bool(unsafe.get("ambiguous", false)))
+	assert_true(unsafe.get("errors", []).size() > 0)
+	root.free()
+
+
+func test_migration_refuses_malformed_generated_marker() -> void:
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	var fake_path := _temp_root + "malformed_marker.gd"
+	_write_text(fake_path, "# @flowblocks-generated v\nextends Node2D\nfunc _ready():\n\tpass\n")
+	var fake_script = load(fake_path)
+	target.set_script(fake_script)
+	var legacy_script = BlockScriptSerializationScript.new(
+		"Node2D", [], [], "extends Node2D\n", 0
+	)
+	var block_code = _add_block_code(target, legacy_script)
+	var unsafe := Migration.detect_unsafe_state(
+		block_code, legacy_script, "res://tests/test_scene.tscn"
+	)
+	assert_false(bool(unsafe.get("ok", true)))
+	assert_true(bool(unsafe.get("ambiguous", false)))
+	root.free()
+
+
+func test_migration_refuses_unsupported_generated_marker() -> void:
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	var fake_path := _temp_root + "unsupported_marker.gd"
+	_write_text(fake_path, "# @flowblocks-generated v2\nextends Node2D\nfunc _ready():\n\tpass\n")
+	var fake_script = load(fake_path)
+	target.set_script(fake_script)
+	var legacy_script = BlockScriptSerializationScript.new(
+		"Node2D", [], [], "extends Node2D\n", 0
+	)
+	var block_code = _add_block_code(target, legacy_script)
+	var unsafe := Migration.detect_unsafe_state(
+		block_code, legacy_script, "res://tests/test_scene.tscn"
+	)
+	assert_false(bool(unsafe.get("ok", true)))
+	assert_true(bool(unsafe.get("ambiguous", false)))
 	root.free()
 
 
