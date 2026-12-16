@@ -4,6 +4,7 @@ const Identity = preload("res://addons/block_code/script_coexistence/generated_s
 const Planner = preload("res://addons/block_code/script_coexistence/script_inheritance_planner.gd")
 const Store = preload("res://addons/block_code/script_coexistence/generated_script_store.gd")
 const Validator = preload("res://addons/block_code/script_coexistence/generated_script_validator.gd")
+const CollisionChecker = preload("res://addons/block_code/script_coexistence/member_collision_checker.gd")
 const Generator = preload("res://addons/block_code/code_generation/script_generator.gd")
 const GenerationContext = preload("res://addons/block_code/code_generation/script_generation_context.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
@@ -72,9 +73,27 @@ static func generate_for_block_code(
 		ast_list = block_script.generate_ast_list()
 	var context = build_generation_context(target, block_script, plan, ast_list)
 	var generation = Generator.generate_coexistence_script(ast_list, block_script, context)
-	var validation: Dictionary = Validator.validate_result(generation, context)
 	result["context"] = context
 	result["generation"] = generation
+	var collisions: Array = []
+	if not generation.has_errors():
+		collisions = CollisionChecker.find_collisions(context, block_script, generation)
+	result["collisions"] = collisions
+	if not collisions.is_empty():
+		var collision_text := _first_error_message(collisions)
+		result["validation"] = {
+			"ok": false,
+			"errors": collisions,
+			"warnings": [],
+			"error_code": ERR_INVALID_DATA,
+			"error_text": collision_text,
+			"source": str(generation.source),
+		}
+		result["errors"] = collisions
+		result["error_code"] = "collision_failed"
+		result["error_text"] = collision_text
+		return result
+	var validation: Dictionary = Validator.validate_result(generation, context)
 	result["validation"] = validation
 	if not bool(validation.get("ok", false)):
 		result["errors"] = validation.get("errors", [])
@@ -331,17 +350,27 @@ static func commit_editor_with_undo(
 		result["error_text"] = tx_message
 		result["errors"].append(_error("apply", "apply_failed", tx_message, str(target.name)))
 		return result
-	undo_redo.create_action(
-		"Modify %s's block code script" % target.name,
-		UndoRedo.MERGE_DISABLE,
-		block_code_node
-	)
-	undo_redo.add_do_method(
-		block_code_node, "apply_coexistence_transaction", new_state, old_state
-	)
-	undo_redo.add_undo_method(
-		block_code_node, "apply_coexistence_transaction", old_state, new_state
-	)
+	var action_name := "Modify %s's block code script" % target.name
+	if undo_redo is UndoRedo:
+		undo_redo.create_action(action_name, UndoRedo.MERGE_DISABLE)
+		undo_redo.add_do_method(
+			Callable(block_code_node, "apply_coexistence_transaction").bind(
+				new_state, old_state
+			)
+		)
+		undo_redo.add_undo_method(
+			Callable(block_code_node, "apply_coexistence_transaction").bind(
+				old_state, new_state
+			)
+		)
+	else:
+		undo_redo.create_action(action_name, UndoRedo.MERGE_DISABLE, block_code_node)
+		undo_redo.add_do_method(
+			block_code_node, "apply_coexistence_transaction", new_state, old_state
+		)
+		undo_redo.add_undo_method(
+			block_code_node, "apply_coexistence_transaction", old_state, new_state
+		)
 	undo_redo.commit_action(false)
 	result["ok"] = true
 	result["applied"] = true

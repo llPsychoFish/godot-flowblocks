@@ -1228,7 +1228,7 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 | **3B** (implemented in working tree) | Inheritance planner, mode detection, BlockCode plan/warnings, legacy detection | 3A + existing `BlockCode` | All modes detect correctly; no files written on load; existing tests pass |
 | **3C** (implemented in working tree) | Generator hooks/wrappers, conditional `super`, signal connections in `_ready`, applier editor/runtime paths, hook docs | 3A, 3B | New generation output and runtime/editor apply tests pass; legacy fallback works |
 | **3D** (implemented in working tree) | In-memory parse validation, semantic checks, error representation, editor error display | 3B, 3C | Invalid code/signals/arity/super block save and preserve previous script |
-| **3E** | Collision checker and generation block on collisions | 3B, 3C | Collision matrix tests pass; no silent shadowing |
+| **3E** (implemented in working tree) | Collision checker and generation block on collisions | 3B, 3C | Collision matrix tests pass; no silent shadowing |
 | **3F** | GUT regression suite, prototype CI runners, migration verification, example checks, test updates, mandatory exported-game test | 3A–3E | All tests, prototypes, examples, migration cases, and exported-game test pass on 4.4; 4.6 status reported |
 
 ---
@@ -1321,15 +1321,15 @@ The proposed 3A–3F sequence is appropriate. Recommended adjustments:
 
 ### Phase 3E — Collision protection
 
-- [ ] Base and native variables/properties/methods/signals/constants are
+- [x] Base and native variables/properties/methods/signals/constants are
       collected.
-- [ ] Generated variables, methods, helpers, and hooks are collected.
-- [ ] Intentional lifecycle wrapper and hook overrides are allowed with
+- [x] Generated variables, methods, helpers, and hooks are collected.
+- [x] Intentional lifecycle wrapper and hook overrides are allowed with
       `super`.
-- [ ] Other collisions produce clear errors and block write/apply.
-- [ ] Public generated names are never silently renamed.
-- [ ] `_flowblocks_` namespace collisions are blocked.
-- [ ] User-extends-generated derived overrides are not misreported as base
+- [x] Other collisions produce clear errors and block write/apply.
+- [x] Public generated names are never silently renamed.
+- [x] `_flowblocks_` namespace collisions are blocked.
+- [x] User-extends-generated derived overrides are not misreported as base
       collisions.
 
 ### Phase 3F — Regression tests and migration verification
