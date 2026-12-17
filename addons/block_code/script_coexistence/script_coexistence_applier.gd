@@ -7,6 +7,7 @@ const Validator = preload("res://addons/block_code/script_coexistence/generated_
 const CollisionChecker = preload("res://addons/block_code/script_coexistence/member_collision_checker.gd")
 const Generator = preload("res://addons/block_code/code_generation/script_generator.gd")
 const GenerationContext = preload("res://addons/block_code/code_generation/script_generation_context.gd")
+const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 
 
@@ -331,6 +332,7 @@ static func commit_editor_with_undo(
 		"generated_script_body_hash": str(result["metadata"]["body_hash"]),
 		"generated_base_script_path": str(result["metadata"]["base_script_path"]),
 		"block_serialization_trees": new_trees,
+		"preserved_regions": _snapshot_preserved_regions(block_script.get("preserved_regions")),
 		"version": 1,
 	}
 	var new_state := _make_transaction_state(
@@ -510,6 +512,22 @@ static func _make_transaction_state(
 	}
 
 
+static func _snapshot_preserved_regions(regions) -> Array:
+	var result: Array = []
+	if regions == null:
+		return result
+	for region in regions:
+		if region == null:
+			continue
+		result.append(PreservedCodeRegion.new(
+			str(region.source),
+			str(region.previous_section_id),
+			str(region.next_section_id),
+			int(region.order)
+		))
+	return result
+
+
 static func _snapshot_serialization(block_script) -> Dictionary:
 	return {
 		"generated_script": str(block_script.generated_script),
@@ -517,6 +535,7 @@ static func _snapshot_serialization(block_script) -> Dictionary:
 		"generated_script_body_hash": str(block_script.generated_script_body_hash),
 		"generated_base_script_path": str(block_script.generated_base_script_path),
 		"block_serialization_trees": block_script.block_serialization_trees,
+		"preserved_regions": _snapshot_preserved_regions(block_script.get("preserved_regions")),
 		"version": int(block_script.get("version")),
 	}
 
@@ -534,6 +553,10 @@ static func _restore_serialization(block_script, serialization: Dictionary) -> v
 	)
 	if serialization.has("block_serialization_trees"):
 		block_script.block_serialization_trees = serialization["block_serialization_trees"]
+	if serialization.has("preserved_regions") and block_script.get("preserved_regions") != null:
+		block_script.preserved_regions.clear()
+		for region in _snapshot_preserved_regions(serialization["preserved_regions"]):
+			block_script.preserved_regions.append(region)
 	if serialization.has("version"):
 		block_script.version = int(serialization["version"])
 

@@ -8,6 +8,7 @@ const BlockSerialization = preload("res://addons/block_code/serialization/block_
 @export var children: Array[BlockSerialization]
 @export var arguments: Dictionary:  # String, ValueBlockSerialization
 	set = _set_arguments
+@export var raw_code: String = ""
 
 
 func _init(p_name: StringName = &"", p_children: Array[BlockSerialization] = [], p_arguments: Dictionary = {}):

@@ -8,6 +8,7 @@ const BlockCodePlugin = preload("res://addons/block_code/block_code_plugin.gd")
 const BlockDefinition = preload("res://addons/block_code/code_generation/block_definition.gd")
 const BlockTreeUtil = preload("res://addons/block_code/ui/block_tree_util.gd")
 const DragManager = preload("res://addons/block_code/drag_manager/drag_manager.gd")
+const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const ScriptGenerator = preload("res://addons/block_code/code_generation/script_generator.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 const Util = preload("res://addons/block_code/ui/util.gd")
@@ -274,6 +275,12 @@ func reload_ui_from_ast_list():
 func ui_tree_from_ast_node(ast_node: BlockAST.ASTNode) -> Block:
 	var block: Block = _context.block_script.instantiate_block(ast_node.data)
 
+	if RawCode.is_raw_code_definition(ast_node.data):
+		if block.has_method("set_raw_code"):
+			block.set_raw_code(ast_node.raw_code)
+		reconnect_block.emit(block)
+		return block
+
 	# Args
 	var parameter_values: Dictionary
 
@@ -346,6 +353,11 @@ func rebuild_ast_list():
 func build_ast(block: Block) -> BlockAST.ASTNode:
 	var ast_node := BlockAST.ASTNode.new()
 	ast_node.data = block.definition
+
+	if RawCode.is_raw_code_definition(block.definition):
+		if block.has_method("get_raw_code"):
+			ast_node.raw_code = str(block.get_raw_code())
+		return ast_node
 
 	var parameter_values := block.get_parameter_values()
 

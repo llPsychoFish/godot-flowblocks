@@ -222,6 +222,7 @@ func confirm_duplicate():
 		while not _block_canvas.name == "BlockCanvas":
 			_block_canvas = _block_canvas.get_parent()
 
+	_copy_block_data_to(new_block)
 	new_parent.add_child(new_block)
 	new_block.global_position = global_position + (Vector2(100, 50) * new_parent.scale)
 
@@ -246,6 +247,10 @@ static func get_block_class():
 
 static func get_scene_path():
 	push_error("Unimplemented.")
+
+
+func _copy_block_data_to(_new_block: Block) -> void:
+	pass
 
 
 func _drag_started(offset: Vector2 = Vector2.ZERO):

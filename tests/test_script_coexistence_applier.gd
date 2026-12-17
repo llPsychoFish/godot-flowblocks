@@ -8,6 +8,10 @@ const ASTList = preload("res://addons/block_code/code_generation/ast_list.gd")
 const BlockAST = preload("res://addons/block_code/code_generation/block_ast.gd")
 const BlockDefinition = preload("res://addons/block_code/code_generation/block_definition.gd")
 const BlockScriptSerializationScript = preload("res://addons/block_code/serialization/block_script_serialization.gd")
+const BlockSerialization = preload("res://addons/block_code/serialization/block_serialization.gd")
+const BlockSerializationTree = preload("res://addons/block_code/serialization/block_serialization_tree.gd")
+const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
+const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 const TEST_ROOT := "user://m3c_applier_tests/"
 
@@ -886,6 +890,55 @@ func test_failed_transaction_restores_file_and_scene_together() -> void:
 	assert_eq(block_script.generated_script_body_hash, current_hash)
 	assert_eq(block_script.generated_base_script_path, current_base_path)
 	assert_true(block_script.block_serialization_trees == current_trees)
+	root.free()
+
+
+func test_undo_redo_restores_preserved_regions_and_raw_blocks() -> void:
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	var block_script = _block_script(1)
+	var regions: Array[PreservedCodeRegion] = [
+		PreservedCodeRegion.new("# kept\nfunc kept() -> void:\n\tpass", "extends", "", 0)
+	]
+	block_script.preserved_regions = regions
+	var raw_serialization := BlockSerialization.new(RawCode.RAW_CODE_BLOCK_NAME)
+	raw_serialization.raw_code = "func raw_kept() -> void:\n\tpass"
+	var raw_tree := BlockSerializationTree.new(raw_serialization, Vector2.ZERO)
+	var trees: Array[BlockSerializationTree] = [raw_tree]
+	block_script.block_serialization_trees = trees
+	var block_code = _add_block_code(target, block_script)
+	var generated_path := _temp_root + "generated/phase4c_undo_blocks.gd"
+	var undo_redo := UndoRedo.new()
+	var result: Dictionary = Applier.commit_editor_with_undo(
+		block_code,
+		block_script,
+		_ast_list_with_print("First"),
+		"res://tests/test_scene.tscn",
+		undo_redo,
+		false,
+		_temp_root,
+		generated_path
+	)
+	assert_true(result["ok"], str(result.get("errors", [])))
+	assert_eq(block_script.preserved_regions.size(), 1)
+	assert_eq(str(block_script.block_serialization_trees[0].root.name), "ready")
+
+	block_script.preserved_regions.clear()
+	block_script.preserved_regions.append(PreservedCodeRegion.new("# changed", "", "", 0))
+	assert_true(undo_redo.undo())
+	assert_eq(block_script.preserved_regions.size(), 1)
+	assert_eq(block_script.preserved_regions[0].source, "# kept\nfunc kept() -> void:\n\tpass")
+	assert_eq(block_script.preserved_regions[0].previous_section_id, "extends")
+	assert_eq(block_script.block_serialization_trees.size(), 1)
+	assert_eq(str(block_script.block_serialization_trees[0].root.name), "raw_code")
+	assert_eq(block_script.block_serialization_trees[0].root.raw_code, "func raw_kept() -> void:\n\tpass")
+
+	assert_true(undo_redo.redo())
+	assert_eq(block_script.preserved_regions.size(), 1)
+	assert_eq(block_script.preserved_regions[0].source, "# kept\nfunc kept() -> void:\n\tpass")
+	assert_eq(str(block_script.block_serialization_trees[0].root.name), "ready")
+	undo_redo.free()
 	root.free()
 
 
