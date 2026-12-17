@@ -6,6 +6,7 @@ const HASH_PREFIX := "# @flowblocks-body-sha256: "
 const HEADER_HASH_PREFIX := "# @flowblocks-header-sha256: "
 const FORMAT_VERSION := 1
 const GENERATED_ROOT := "res://generated/flowblocks/"
+const LEGACY_TRAILING_NEWLINE_COUNTS := [1, 2, 3]
 
 
 static func is_generated_source(source: String) -> bool:
@@ -60,7 +61,7 @@ static func top_generated_script(script):
 
 
 static func make_source(body: String, source_id: String) -> String:
-	var normalized_body := _normalize_newlines(body)
+	var normalized_body := canonicalize_body(body)
 	var safe_source_id := str(source_id).replace("\r", " ").replace("\n", " ")
 	var body_hash := compute_body_hash(normalized_body)
 	var header_hash := compute_header_hash(FORMAT_VERSION, safe_source_id, body_hash)
@@ -152,7 +153,7 @@ static func parse_header(source: String) -> Dictionary:
 		return result
 	result.body = normalized.substr(offset)
 	result.body_hash = compute_body_hash(result.body)
-	result.body_hash_matches = result.body_hash == result.stored_body_hash
+	result.body_hash_matches = _matches_stored_body_hash(result.body, result.stored_body_hash)
 	result.header_hash = compute_header_hash(result.version, result.source_id, result.stored_body_hash)
 	result.header_hash_matches = result.header_hash == result.stored_header_hash
 	result.valid = true
@@ -160,7 +161,37 @@ static func parse_header(source: String) -> Dictionary:
 
 
 static func compute_body_hash(body: String) -> String:
-	return _normalize_newlines(body).sha256_text()
+	return canonicalize_body(body).sha256_text()
+
+
+# Trailing newlines do not change executable GDScript. Identity uses a canonical
+# body that ends with exactly one newline, and an empty body stays empty.
+static func canonicalize_body(body: String) -> String:
+	var normalized := _normalize_newlines(body)
+	while normalized.ends_with("\n"):
+		normalized = normalized.substr(0, normalized.length() - 1)
+	if normalized.is_empty():
+		return ""
+	return normalized + "\n"
+
+
+static func _matches_stored_body_hash(body: String, stored_hash: String) -> bool:
+	if compute_body_hash(body) == stored_hash:
+		return true
+	# Older headers hash the exact body bytes. Accept them explicitly.
+	if _normalize_newlines(body).sha256_text() == stored_hash:
+		return true
+	# Older generated bodies ended with two or three newlines. A later editor
+	# save can trim that to one or zero. Accept only those legacy newline counts
+	# so code, comments, and interior whitespace still change the hash.
+	var trimmed := canonicalize_body(body)
+	if trimmed.is_empty():
+		return false
+	trimmed = trimmed.substr(0, trimmed.length() - 1)
+	for count in LEGACY_TRAILING_NEWLINE_COUNTS:
+		if (trimmed + "\n".repeat(count)).sha256_text() == stored_hash:
+			return true
+	return false
 
 
 static func compute_header_hash(version: int, source_id: String, body_hash: String) -> String:

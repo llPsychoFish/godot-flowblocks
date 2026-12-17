@@ -161,6 +161,76 @@ func test_write_validated_replaces_matching_source_id() -> void:
 	assert_eq(_read_text(path), replacement)
 
 
+func _legacy_generated_source(body: String, source_id: String = "res://scene.tscn::Player") -> String:
+	var normalized := body.replace("\r\n", "\n").replace("\r", "\n")
+	var stored := normalized.sha256_text()
+	var header_hash := Identity.compute_header_hash(Identity.FORMAT_VERSION, source_id, stored)
+	return (
+		"# @flowblocks-generated v%d\n# @flowblocks-source: %s\n"
+		+ "# @flowblocks-body-sha256: %s\n# @flowblocks-header-sha256: %s\n%s"
+	) % [Identity.FORMAT_VERSION, source_id, stored, header_hash, normalized]
+
+
+func test_trailing_newline_only_change_updates_without_confirmation() -> void:
+	var path := _test_path()
+	var original := _generated_source()
+	Store.write_validated(path, original, false, _temp_root)
+	_write_text(path, original.substr(0, original.length() - 1))
+	var stripped_info: Dictionary = Store.read(path)
+	assert_true(stripped_info["valid_header"])
+	assert_true(not stripped_info["user_modified"])
+	var replacement := _generated_source("extends Node\n\nfunc _ready():\n\tprint('regenerated')\n")
+	var result: Dictionary = Store.write_validated(path, replacement, false, _temp_root)
+	assert_true(result["ok"], result["error"])
+	assert_eq(result["action"], "updated")
+	assert_true(not result["needs_confirmation"])
+	assert_eq(_read_text(path), replacement)
+	assert_true(not _has_backup_file(path))
+
+	_write_text(path, replacement + "\n")
+	assert_true(not Store.read(path)["user_modified"])
+	var second := _generated_source("extends Node\n\nfunc _ready():\n\tprint('second')\n")
+	var second_result: Dictionary = Store.write_validated(path, second, false, _temp_root)
+	assert_true(second_result["ok"], second_result["error"])
+	assert_eq(second_result["action"], "updated")
+	assert_true(not second_result["needs_confirmation"])
+	assert_eq(_read_text(path), second)
+
+
+func test_legacy_file_with_trimmed_newline_updates_without_confirmation() -> void:
+	var path := _test_path()
+	var base := "extends Node\n\nfunc _ready():\n\tpass"
+	var legacy := _legacy_generated_source(base + "\n\n")
+	Store.write_validated(path, legacy, false, _temp_root)
+	_write_text(path, legacy.substr(0, legacy.length() - 1))
+	var info: Dictionary = Store.read(path)
+	assert_true(info["valid_header"])
+	assert_true(not info["user_modified"])
+	var replacement := _generated_source("extends Node\n\nfunc _ready():\n\tprint('regenerated')\n")
+	var result: Dictionary = Store.write_validated(path, replacement, false, _temp_root)
+	assert_true(result["ok"], result["error"])
+	assert_eq(result["action"], "updated")
+	assert_true(not result["needs_confirmation"])
+	assert_eq(_read_text(path), replacement)
+
+
+func test_comment_edit_still_requires_confirmation() -> void:
+	var path := _test_path()
+	var original := _generated_source("extends Node\n\n# original comment\nfunc _ready():\n\tpass\n")
+	Store.write_validated(path, original, false, _temp_root)
+	var edited := original.replace("# original comment", "# manual comment")
+	_write_text(path, edited.substr(0, edited.length() - 1))
+	var info: Dictionary = Store.read(path)
+	assert_true(info["user_modified"])
+	var replacement := _generated_source("extends Node\n\nfunc _ready():\n\tprint('regenerated')\n")
+	var blocked: Dictionary = Store.write_validated(path, replacement, false, _temp_root)
+	assert_true(not blocked["ok"])
+	assert_eq(blocked["error_code"], Store.ERROR_USER_MODIFIED_CONFIRMATION_REQUIRED)
+	assert_true(blocked["needs_confirmation"])
+	assert_eq(_read_text(path), edited.substr(0, edited.length() - 1))
+	assert_true(not _has_backup_file(path))
+
+
 func test_handwritten_file_is_never_overwritten() -> void:
 	var path := _test_path()
 	var handwritten := "extends Node\n\nfunc user_code() -> void:\n\tpass\n"

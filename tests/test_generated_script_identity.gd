@@ -121,6 +121,92 @@ func test_malformed_hash_metadata_is_invalid() -> void:
 	assert_true(Identity.is_modified(malformed))
 
 
+func _legacy_source(body: String, source_id: String) -> String:
+	var normalized := body.replace("\r\n", "\n").replace("\r", "\n")
+	var stored := normalized.sha256_text()
+	var header_hash := Identity.compute_header_hash(Identity.FORMAT_VERSION, source_id, stored)
+	return (
+		"# @flowblocks-generated v%d\n# @flowblocks-source: %s\n"
+		+ "# @flowblocks-body-sha256: %s\n# @flowblocks-header-sha256: %s\n%s"
+	) % [Identity.FORMAT_VERSION, source_id, stored, header_hash, normalized]
+
+
+func test_trailing_newline_counts_share_canonical_identity() -> void:
+	var base := "extends Node\n\nfunc _ready():\n\tpass"
+	var canonical := base + "\n"
+	var expected_hash := Identity.compute_body_hash(canonical)
+	for count in [0, 1, 2]:
+		var body: String = base + "\n".repeat(count)
+		assert_eq(Identity.canonicalize_body(body), canonical)
+		assert_eq(Identity.compute_body_hash(body), expected_hash)
+		var source := Identity.make_source(body, "res://scene.tscn::A")
+		var parsed: Dictionary = Identity.parse_header(source)
+		assert_true(parsed["valid"])
+		assert_true(parsed["body_hash_matches"])
+		assert_eq(parsed["body"], canonical)
+		assert_true(not Identity.is_modified(source))
+
+
+func test_trailing_newline_edits_do_not_mark_file_modified() -> void:
+	var source := Identity.make_source(
+		"extends Node\n\nfunc _ready():\n\tpass\n", "res://scene.tscn::A"
+	)
+	var stripped := source.substr(0, source.length() - 1)
+	assert_true(not Identity.is_modified(stripped))
+	assert_true(Identity.parse_header(stripped)["body_hash_matches"])
+	var extra := source + "\n"
+	assert_true(not Identity.is_modified(extra))
+	assert_true(Identity.parse_header(extra)["body_hash_matches"])
+	var code_edit := stripped.replace("pass", "print('edited')")
+	assert_true(Identity.is_modified(code_edit))
+	assert_true(not Identity.parse_header(code_edit)["body_hash_matches"])
+
+
+func test_legacy_exact_hash_headers_remain_valid() -> void:
+	var base := "extends Node\n\nfunc _ready():\n\tpass"
+	var source_id := "res://scene.tscn::Player"
+	var exact_legacy := _legacy_source(base + "\n\n", source_id)
+	var parsed_exact: Dictionary = Identity.parse_header(exact_legacy)
+	assert_true(parsed_exact["valid"])
+	assert_true(parsed_exact["body_hash_matches"])
+	assert_true(not Identity.is_modified(exact_legacy))
+	# A later editor save can trim the trailing newlines of an old file.
+	var header := exact_legacy.substr(0, exact_legacy.find(base + "\n\n"))
+	for count in [0, 1]:
+		var trimmed_source := header + base + "\n".repeat(count)
+		assert_true(trimmed_source != exact_legacy)
+		var parsed_trimmed: Dictionary = Identity.parse_header(trimmed_source)
+		assert_true(parsed_trimmed["valid"])
+		assert_true(parsed_trimmed["body_hash_matches"])
+		assert_true(parsed_trimmed["header_hash_matches"])
+		assert_true(not Identity.is_modified(trimmed_source))
+
+
+func test_comment_edits_fail_hash_verification() -> void:
+	var source := Identity.make_source(
+		"extends Node\n\n# first comment\nfunc _ready():\n\tpass\n", "res://scene.tscn::A"
+	)
+	var edited := source.replace("# first comment", "# second comment")
+	var parsed: Dictionary = Identity.parse_header(edited)
+	assert_true(parsed["valid"])
+	assert_true(not parsed["body_hash_matches"])
+	assert_true(Identity.is_body_modified(edited))
+	assert_true(Identity.is_modified(edited))
+
+
+func test_interior_whitespace_edits_fail_hash_verification() -> void:
+	var source := Identity.make_source(
+		"extends Node\n\nfunc _ready():\n\tpass\n", "res://scene.tscn::A"
+	)
+	var edited := source.replace("\tpass", "  pass")
+	assert_true(edited != source)
+	var parsed: Dictionary = Identity.parse_header(edited)
+	assert_true(parsed["valid"])
+	assert_true(not parsed["body_hash_matches"])
+	assert_true(Identity.is_body_modified(edited))
+	assert_true(Identity.is_modified(edited))
+
+
 func test_crlf_header_and_body_are_normalized() -> void:
 	var source := Identity.make_source("extends Node\n\nfunc _ready():\n\tpass\n", "res://scene.tscn::A")
 	var crlf_source := source.replace("\n", "\r\n")
