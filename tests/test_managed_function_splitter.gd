@@ -20,7 +20,9 @@ func _find_unmanaged_containing(regions: Array, text: String) -> Dictionary:
 
 func test_splits_header_scaffolding_managed_and_unmanaged_regions() -> void:
 	var source := Fixtures.custom_unmanaged_generated_source()
-	var result: Dictionary = Splitter.split(source, {})
+	var result: Dictionary = Splitter.split(source, {
+		"managed_hook_names": ["_flowblocks_on_ready"],
+	})
 	assert_true(result["errors"].is_empty(), str(result["errors"]))
 	assert_true(result["header_present"])
 	assert_eq(result["header"]["valid"], true)
@@ -60,6 +62,7 @@ func test_classifies_wrappers_signal_setup_hooks_and_managed_methods() -> void:
 	var source := Fixtures.visual_variables_and_managed_methods_source()
 	var result: Dictionary = Splitter.split(source, {
 		"managed_variables": ["health"],
+		"managed_hook_names": ["_flowblocks_on_ready"],
 		"managed_function_names": ["custom_action"],
 	})
 	assert_true(result["errors"].is_empty(), str(result["errors"]))
@@ -89,7 +92,9 @@ func test_classifies_wrappers_signal_setup_hooks_and_managed_methods() -> void:
 
 func test_splits_body_without_header() -> void:
 	var source := Fixtures.move_with_keys_body()
-	var result: Dictionary = Splitter.split(source, {})
+	var result: Dictionary = Splitter.split(source, {
+		"managed_hook_names": ["_flowblocks_on_physics_process"],
+	})
 	assert_false(result["header_present"])
 	assert_true(result["errors"].is_empty(), str(result["errors"]))
 	assert_eq(result["managed_functions"].size(), 1)
@@ -116,6 +121,62 @@ func test_merges_adjacent_unmanaged_regions_with_internal_blank_lines() -> void:
 	assert_eq(region["raw_text"], source)
 	assert_eq(region["previous_section_id"], "")
 	assert_eq(region["next_section_id"], "")
+
+
+func test_only_supplied_hook_names_are_managed() -> void:
+	var source := "\n".join([
+		"func _flowblocks_on_ready() -> void:",
+		"\tpass",
+		"",
+		"func _flowblocks_on_body_entered(body: Node2D) -> void:",
+		"\tpass",
+		"",
+		"func _flowblocks_on_custom_helper() -> void:",
+		"\tprint('custom')",
+		"",
+	])
+	var result: Dictionary = Splitter.split(source, {
+		"managed_hook_names": [
+			"_flowblocks_on_ready",
+			"_flowblocks_on_body_entered",
+		],
+	})
+	assert_true(result["errors"].is_empty(), str(result["errors"]))
+	var managed_names: Array = []
+	for function_segment in result["managed_functions"]:
+		managed_names.append(function_segment["name"])
+	assert_eq(managed_names, ["_flowblocks_on_ready", "_flowblocks_on_body_entered"])
+	for function_segment in result["managed_functions"]:
+		assert_eq(function_segment["label"], "hook")
+		assert_eq(function_segment["section_id"], "hook:%s" % function_segment["name"])
+
+	var custom_segment: Dictionary = {}
+	for segment in result["ordered_segments"]:
+		if segment.get("name", "") == "_flowblocks_on_custom_helper":
+			custom_segment = segment
+	assert_false(custom_segment.is_empty())
+	assert_eq(custom_segment["kind"], "unmanaged")
+	assert_eq(custom_segment["role"], "unmanaged")
+	var custom_region := _find_unmanaged_containing(
+		result["unmanaged_regions"], "func _flowblocks_on_custom_helper"
+	)
+	assert_false(custom_region.is_empty())
+	assert_true(custom_region["raw_text"].contains("print('custom')"))
+
+
+func test_prefixed_function_stays_unmanaged_without_hook_supply() -> void:
+	var source := "\n".join([
+		"func _flowblocks_on_ready() -> void:",
+		"\tpass",
+		"",
+		"func _flowblocks_on_user_helper() -> void:",
+		"\tpass",
+		"",
+	])
+	var result: Dictionary = Splitter.split(source, {})
+	assert_true(result["managed_functions"].is_empty())
+	assert_eq(result["unmanaged_regions"].size(), 1)
+	assert_true(result["unmanaged_regions"][0]["raw_text"].contains("_flowblocks_on_user_helper"))
 
 
 func test_invalid_header_is_reported() -> void:

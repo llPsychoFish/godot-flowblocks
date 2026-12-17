@@ -10,7 +10,6 @@ const Identity = preload("res://addons/block_code/script_coexistence/generated_s
 
 const WRAPPER_FUNCTIONS := ["_ready", "_process", "_physics_process"]
 const SIGNAL_SETUP_FUNCTION := "_flowblocks_connect_signals"
-const GENERATED_HOOK_PREFIX := "_flowblocks_on_"
 
 
 static func split(
@@ -19,9 +18,13 @@ static func split(
 ) -> Dictionary:
 	var managed_variables: Array = options.get("managed_variables", [])
 	var managed_function_names: Array = options.get("managed_function_names", [])
+	var managed_hook_names: Array = options.get("managed_hook_names", [])
 	var variable_names := {}
 	for variable_name in managed_variables:
 		variable_names[str(variable_name)] = true
+	var extra_hook_names := {}
+	for hook_name in managed_hook_names:
+		extra_hook_names[str(hook_name)] = true
 	var extra_managed_names := {}
 	for function_name in managed_function_names:
 		extra_managed_names[str(function_name)] = true
@@ -71,7 +74,9 @@ static func split(
 	for node in document.nodes:
 		if header_present and node.start_offset < header_end:
 			continue
-		var segment := _classify_node(node, source, variable_names, extra_managed_names)
+		var segment := _classify_node(
+			node, source, variable_names, extra_hook_names, extra_managed_names
+		)
 		segments.append(segment)
 
 	var managed_functions: Array = []
@@ -102,6 +107,7 @@ static func _classify_node(
 	node,
 	source: String,
 	managed_variables: Dictionary,
+	managed_hook_names: Dictionary,
 	extra_managed_names: Dictionary
 ) -> Dictionary:
 	var start_offset: int = node.start_offset
@@ -162,7 +168,7 @@ static func _classify_node(
 			base["section_id"] = "signal_setup"
 			return base
 
-		if function_name.begins_with(GENERATED_HOOK_PREFIX):
+		if managed_hook_names.has(function_name):
 			base["kind"] = "managed_function"
 			base["role"] = "managed_function"
 			base["label"] = "hook"
