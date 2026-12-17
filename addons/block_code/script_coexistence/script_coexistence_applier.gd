@@ -1081,13 +1081,13 @@ static func _load_script_for_apply(path: String, source: String):
 	if FileAccess.file_exists(path):
 		for cache_mode in [ResourceLoader.CACHE_MODE_REPLACE, ResourceLoader.CACHE_MODE_IGNORE]:
 			var loaded = ResourceLoader.load(path, "", cache_mode)
-			if loaded is GDScript and loaded.can_instantiate():
+			if loaded is GDScript:
 				if loaded.get_source_code() == source:
 					return loaded
 	var dynamic_script := GDScript.new()
 	dynamic_script.set_source_code(source)
 	var reload_error := dynamic_script.reload()
-	if reload_error != OK or not dynamic_script.can_instantiate():
+	if reload_error != OK:
 		return null
 	return dynamic_script
 

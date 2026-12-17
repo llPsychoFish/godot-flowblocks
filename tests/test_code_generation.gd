@@ -240,3 +240,33 @@ func test_signal_script():
 	)
 
 	free_block_map(area2d_blocks)
+
+
+func test_move_with_keys_wraps_key_inputs_as_strings() -> void:
+	var character_body_blocks: Dictionary
+	build_block_map(character_body_blocks, BlocksCatalog.get_inherited_blocks("CharacterBody2D"))
+	var move_block: BlockDefinition = character_body_blocks[&"characterbody2d_move"]
+	var mouse_block: BlockDefinition = character_body_blocks[&"mouse_position"]
+	assert_not_null(move_block)
+	assert_not_null(mouse_block)
+
+	var ast := BlockAST.new()
+	ast.root = BlockAST.ASTNode.new()
+	ast.root.data = move_block
+	var mouse_value := BlockAST.ASTValueNode.new()
+	mouse_value.data = mouse_block
+	ast.root.arguments["up"] = mouse_value
+	ast.root.arguments["down"] = "S"
+	ast.root.arguments["left"] = "A"
+	ast.root.arguments["right"] = "D"
+	ast.root.arguments["speed"] = Vector2(100, 100)
+
+	var code := ast.root.get_code(0)
+	assert_true(code.contains("OS.find_keycode_from_string(str("), code)
+
+	var script := GDScript.new()
+	script.source_code = "extends CharacterBody2D\n\nfunc _ready():\n" + code.indent("\t")
+	var reload_error := script.reload()
+	assert_eq(reload_error, OK, "Generated move block should parse")
+
+	free_block_map(character_body_blocks)

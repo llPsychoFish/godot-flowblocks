@@ -497,6 +497,36 @@ func test_runtime_apply_uses_valid_inline_snapshot_when_file_missing() -> void:
 	root.free()
 
 
+func test_load_script_for_apply_accepts_valid_file_script() -> void:
+	var path := _temp_root + "loader_file_blocks.gd"
+	var source := (
+		"extends Node2D\n\n"
+		+ "func loaded_marker() -> String:\n"
+		+ "\treturn \"file\"\n"
+	)
+	_write_text(path, source)
+	var loaded = Applier._load_script_for_apply(path, source)
+	assert_not_null(loaded)
+	assert_true(loaded is GDScript)
+	assert_eq(loaded.reload(), OK)
+	assert_eq(loaded.get_source_code(), source)
+
+
+func test_load_script_for_apply_accepts_valid_dynamic_script() -> void:
+	var path := _temp_root + "missing_generated/loader_dynamic_blocks.gd"
+	var source := (
+		"extends Node2D\n\n"
+		+ "func loaded_marker() -> String:\n"
+		+ "\treturn \"dynamic\"\n"
+	)
+	assert_false(FileAccess.file_exists(path))
+	var loaded = Applier._load_script_for_apply(path, source)
+	assert_not_null(loaded)
+	assert_true(loaded is GDScript)
+	assert_eq(loaded.reload(), OK)
+	assert_eq(loaded.get_source_code(), source)
+
+
 func _setup_user_extends_generated() -> Dictionary:
 	var setup := _make_target()
 	var root: Node = setup[0]
