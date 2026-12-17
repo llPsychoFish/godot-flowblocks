@@ -104,10 +104,10 @@ func test_parse_validation_matrix_rejects_invalid_code() -> void:
 		Validator.validate_source("extends \"%s\"\n" % cycle_a, context),
 		"cyclic extends"
 	)
-
 	_assert_parse_error(
 		Validator.validate_source(
-			"extends Node\nvar value: int = \"string\"\n", context
+			"extends Node\nvar value: int = \"string\"\n",
+			context
 		),
 		"invalid static type"
 	)
@@ -124,6 +124,25 @@ func test_parse_validation_matrix_rejects_invalid_code() -> void:
 		),
 		"direct missing signal access"
 	)
+
+
+func test_valid_script_passes_validation_after_reload_ok() -> void:
+    # Regression test: a script that reloads successfully must be accepted
+    # as valid. The former condition (reload_error != OK or not
+    # can_instantiate()) incorrectly rejected valid generated scripts in the
+    # editor environment when can_instantiate() returned false even though
+    # reload() returned OK. Only reload_error is now checked.
+	var context := ScriptGenerationContext.new(
+		"CharacterBody2D", false, [], {}, "res://tests/test_scene.tscn::Player"
+	)
+	var source := (
+		"extends CharacterBody2D\n\n"
+		+ "func _physics_process(delta) -> void:\n"
+		+ "\tpass\n"
+	)
+	var valid: Dictionary = Validator.validate_source(source, context)
+	assert_true(valid["ok"], str(valid["errors"]))
+	assert_eq(valid["error_code"], OK)
 
 
 func test_semantic_validation_rejects_invalid_extends_and_arity() -> void:

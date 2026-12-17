@@ -74,8 +74,8 @@ static func validate_source(source: String, context = null) -> Dictionary:
 	var script := GDScript.new()
 	script.set_source_code(source)
 	var reload_error: Error = script.reload()
-	if reload_error != OK or not script.can_instantiate():
-		error_code = reload_error if reload_error != OK else ERR_PARSE_ERROR
+	if reload_error != OK:
+		error_code = reload_error
 		error_text = error_string(error_code)
 		errors.append(
 			_error(
