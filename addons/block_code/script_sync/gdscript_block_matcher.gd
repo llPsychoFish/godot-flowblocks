@@ -4,13 +4,16 @@ extends RefCounted
 ## This module consumes one managed function body. It matches complete
 ## statements and complete value expressions against the initial template
 ## catalog, verifies every candidate with a token round-trip proof, and keeps
-## original source spans. It does not build AST nodes or raw-code fallback
-## blocks; those belong to later Phase 4D tasks.
+## original source spans. It also builds raw-code fallback results for
+## unsupported, ambiguous, and trivia items and checks source coverage. It does
+## not build block AST nodes; those belong to a later Phase 4D task.
 
 const Catalog = preload("res://addons/block_code/script_sync/block_template_catalog.gd")
 const Parser = preload("res://addons/block_code/script_sync/gdscript_statement_parser.gd")
 const Tokenizer = preload("res://addons/block_code/script_sync/gdscript_tokenizer.gd")
 const BlocksCatalog = preload("res://addons/block_code/code_generation/blocks_catalog.gd")
+const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
+const SourceCoverage = preload("res://addons/block_code/script_sync/source_coverage.gd")
 
 const STATUS_OK := &"ok"
 const STATUS_ERROR := &"error"
@@ -37,6 +40,8 @@ class StatementMatchResult:
 	var message: String = ""
 	var indent_text: String = ""
 	var errors: Array = []
+	var raw_code: String = ""
+	var raw_definition = null
 
 	func is_matched() -> bool:
 		return status == Catalog.STATUS_MATCHED
@@ -50,6 +55,9 @@ class StatementMatchResult:
 	func is_error() -> bool:
 		return status == Catalog.STATUS_ERROR
 
+	func is_raw() -> bool:
+		return raw_definition != null
+
 
 class BodyMatchResult:
 	extends RefCounted
@@ -58,6 +66,7 @@ class BodyMatchResult:
 	var items: Array = []
 	var errors: Array = []
 	var ast_nodes: Array = []
+	var coverage: Dictionary = {}
 
 	func is_ok() -> bool:
 		return status == STATUS_OK
@@ -87,6 +96,11 @@ static func match_body(body_source: String, context: Dictionary = {}) -> BodyMat
 		dedented["map"],
 		context
 	)
+	result.coverage = validate_source_coverage(body_source, result.items)
+	if not result.coverage["complete"]:
+		result.status = STATUS_ERROR
+		result.errors = result.coverage["errors"].duplicate(true)
+		result.items = []
 	return result
 
 
@@ -144,8 +158,14 @@ static func _match_sibling_nodes(
 			index += window_nodes.size()
 			continue
 		if node.kind == "comment" or node.kind == "blank":
-			results.append(_trivia_result(node, original_source, map))
-			index += 1
+			var trivia_nodes: Array = []
+			while index < nodes.size():
+				var trivia_node = nodes[index]
+				if trivia_node.kind != "comment" and trivia_node.kind != "blank":
+					break
+				trivia_nodes.append(trivia_node)
+				index += 1
+			results.append(_trivia_group_result(trivia_nodes, original_source, map))
 			continue
 		if node.kind == "statement":
 			if node.is_compound:
@@ -238,7 +258,7 @@ static func _match_move_window(
 	if statement_count != 8 or has_trivia or not same_indent:
 		result.status = Catalog.STATUS_UNSUPPORTED
 		result.message = "Move with Keys sequence did not match exactly."
-		return result
+		return _attach_raw(result)
 
 	var verified := _verified_matches(source_text, context, Catalog.KIND_MULTILINE)
 	if verified["status"] == Catalog.STATUS_MATCHED:
@@ -256,10 +276,10 @@ static func _match_move_window(
 			result.candidates.append(_adjust_candidate(candidate, orig_start, orig_end))
 			result.candidate_ids.append(candidate.template_id)
 		result.message = "Multiple multiline templates matched."
-		return result
+		return _attach_raw(result)
 	result.status = Catalog.STATUS_UNSUPPORTED
 	result.message = "Move with Keys sequence did not match exactly."
-	return result
+	return _attach_raw(result)
 
 
 static func _match_simple_node(
@@ -297,7 +317,7 @@ static func _match_simple_node(
 			result.candidates.append(_adjust_candidate(candidate, orig_start, orig_end))
 			result.candidate_ids.append(candidate.template_id)
 		result.message = "Multiple templates matched: %s" % ", ".join(result.candidate_ids)
-		return result
+		return _attach_raw(result)
 	if status == Catalog.STATUS_ERROR:
 		result.status = Catalog.STATUS_ERROR
 		result.errors = verified["errors"].duplicate(true)
@@ -305,7 +325,7 @@ static func _match_simple_node(
 		return result
 	result.status = Catalog.STATUS_UNSUPPORTED
 	result.message = "No supported statement template matched."
-	return result
+	return _attach_raw(result)
 
 
 static func _match_compound_node(
@@ -379,22 +399,38 @@ static func _unsupported_compound_result(
 	result.statement_count = _count_statement_nodes(node)
 	result.message = message
 	result.indent_text = _leading_whitespace(source_text)
-	return result
+	return _attach_raw(result)
 
 
-static func _trivia_result(node, original_source: String, map: Array) -> StatementMatchResult:
-	var orig_start := _map_offset(map, node.start_offset)
-	var orig_end := _map_offset(map, node.own_end_offset)
+static func _trivia_group_result(
+	nodes: Array,
+	original_source: String,
+	map: Array
+) -> StatementMatchResult:
+	var first = nodes[0]
+	var last = nodes[nodes.size() - 1]
+	var orig_start := _map_offset(map, first.start_offset)
+	var orig_end := _map_offset(map, last.own_end_offset)
 	var source_text := original_source.substr(orig_start, orig_end - orig_start)
 	var result := StatementMatchResult.new()
 	result.status = Catalog.STATUS_UNSUPPORTED
 	result.source = source_text
 	result.start_offset = orig_start
 	result.end_offset = orig_end
-	result.kind = node.kind
+	if nodes.size() == 1:
+		result.kind = first.kind
+		result.message = "Comment." if first.kind == "comment" else "Blank line."
+	else:
+		result.kind = "trivia"
+		result.message = "Comments and blank lines."
 	result.statement_count = 0
-	result.message = "Comment." if node.kind == "comment" else "Blank line."
 	result.indent_text = _leading_whitespace(source_text)
+	return _attach_raw(result)
+
+
+static func _attach_raw(result: StatementMatchResult) -> StatementMatchResult:
+	result.raw_code = result.source
+	result.raw_definition = RawCode.get_definition()
 	return result
 
 
@@ -416,7 +452,7 @@ static func _unsupported_node_result(
 	result.statement_count = 1 if node.kind == "statement" else 0
 	result.message = message
 	result.indent_text = _leading_whitespace(source_text)
-	return result
+	return _attach_raw(result)
 
 
 static func _count_statement_nodes(node) -> int:
@@ -917,3 +953,65 @@ static func _map_offset(map: Array, offset: int) -> int:
 		return offset
 	var index := clampi(offset, 0, map.size() - 1)
 	return int(map[index])
+
+
+static func validate_source_coverage(body_source: String, items: Array) -> Dictionary:
+	var ranges: Array = []
+	for item in items:
+		ranges.append(_coverage_range_for(item))
+	var range_result: Dictionary = SourceCoverage.validate_ranges(body_source, ranges)
+	var errors: Array = range_result["errors"].duplicate(true)
+	var ordered: Array = ranges.duplicate()
+	ordered.sort_custom(func(a, b):
+		if int(a["start_offset"]) == int(b["start_offset"]):
+			return int(a["end_offset"]) < int(b["end_offset"])
+		return int(a["start_offset"]) < int(b["start_offset"])
+	)
+	var cursor := 0
+	for range_entry in ordered:
+		var start_offset := int(range_entry["start_offset"])
+		var end_offset := int(range_entry["end_offset"])
+		if start_offset > cursor:
+			var gap := body_source.substr(cursor, start_offset - cursor)
+			if gap.strip_edges().is_empty():
+				errors.append({
+					"code": "uncovered_span",
+					"message": "Source between offsets %d..%d is not represented by a result item." % [cursor, start_offset],
+					"start_offset": cursor,
+					"end_offset": start_offset,
+					"text": gap,
+				})
+		cursor = maxi(cursor, end_offset)
+	if cursor < body_source.length():
+		var trailing := body_source.substr(cursor)
+		if trailing.strip_edges().is_empty():
+			errors.append({
+				"code": "uncovered_span",
+				"message": "Source between offsets %d..%d is not represented by a result item." % [cursor, body_source.length()],
+				"start_offset": cursor,
+				"end_offset": body_source.length(),
+				"text": trailing,
+			})
+	return {
+		"complete": errors.is_empty(),
+		"errors": errors,
+		"range_count": ranges.size(),
+		"uncovered_ranges": range_result["uncovered_ranges"].duplicate(true),
+		"overlapping_ranges": range_result["overlapping_ranges"].duplicate(true),
+	}
+
+
+static func _coverage_range_for(item) -> Dictionary:
+	if item is Dictionary:
+		return {
+			"start_offset": int(item.get("start_offset", 0)),
+			"end_offset": int(item.get("end_offset", 0)),
+			"kind": str(item.get("kind", "")),
+		}
+	if item == null:
+		return {"start_offset": 0, "end_offset": 0, "kind": ""}
+	return {
+		"start_offset": int(item.get("start_offset")),
+		"end_offset": int(item.get("end_offset")),
+		"kind": str(item.get("kind")),
+	}
