@@ -21,8 +21,7 @@ See: .planning/PROJECT.md
 - Planning documents exist: PROJECT, REQUIREMENTS, ROADMAP, STATE, CONTEXT, RESEARCH, VERIFICATION, and `04-01-PLAN.md`.
 - Decisions D-08 through D-13 resolve the conversion entry point, comment and blank-line handling, source coverage, the initial template set, Move with Keys sequence matching, and the testing boundary.
 - Decision D-07 defines the deterministic parser error contract.
-- The initial planning set was committed as `ec17f51` on `dev` and is on `origin/dev`.
-- The final correction edits are committed on `dev` and are not yet pushed.
+- The planning commits are on `dev` and are on `origin/dev`.
 - No source-code files are changed.
 - No Phase 4D implementation files exist yet.
 - GSD planning checks are rerun after the final corrections.

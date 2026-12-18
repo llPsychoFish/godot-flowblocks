@@ -43,7 +43,7 @@ Phase 4B added GDScript source analysis primitives. Phase 4C added raw-code bloc
 
 - **Tech stack**: Godot 4.4 stable, GDScript.
 - **Planning boundary**: The current work is planning and documentation only.
-- **Git status**: The initial planning set is committed as `ec17f51` on `dev` and is on `origin/dev`. The final correction commit is on `dev` and is not yet pushed. Do not push more changes without a request.
+- **Git status**: The planning commits are on `dev` and on `origin/dev`. Do not push more changes without a request.
 - **Existing block set**: Phase 4D must reuse the existing block definitions.
 - **Conservative fallback**: A match must prove token equivalence and complete source coverage. If it cannot, the source stays as a raw-code block.
 - **Entry scope**: Convert one managed function body at a time.
