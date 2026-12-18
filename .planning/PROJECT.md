@@ -18,7 +18,7 @@ Convert supported GDScript statements and expressions into the correct existing 
 - [ ] **Phase 4D-02**: Unsupported, ambiguous, or partially matched GDScript maps to a raw-code block. No partial or best-effort conversion is allowed.
 - [ ] **Phase 4D-03**: Raw-code blocks preserve their source text, comments, blank lines, and execution order.
 - [ ] **Phase 4D-04**: Generated scripts without raw or preserved content remain byte-identical.
-- [ ] **Phase 4D-05**: Each task has automated tests; tasks that affect editor behavior also have a manual editor check.
+- [ ] **Phase 4D-05**: Each task has automated tests. Phase 4D API behavior is tested automatically; manual editor checks cover only existing Phase 4C regression behavior.
 - [ ] **Phase 4D-06**: One managed function body converts with mixed supported statements, unsupported statements, comments, blank lines, and a compound statement with an unsupported child. Regeneration keeps every source item, keeps order, and passes GDScript validation.
 
 ### Out of Scope
@@ -26,6 +26,7 @@ Convert supported GDScript statements and expressions into the correct existing 
 - No source-code changes during Phase 4D planning. Phase 4D implementation will add new Phase 4D modules and tests only.
 - No Phase 4E synchronization UI.
 - No automatic file watching.
+- No editor integration for Phase 4D conversion in this phase.
 - No automatic rewrite of arbitrary GDScript into blocks.
 - No whole generated file conversion. Phase 4D converts one managed function body at a time.
 - No conversion when a statement has more than one possible match, a partial match, or an unsupported expression. Use a raw-code block instead.
@@ -42,10 +43,11 @@ Phase 4B added GDScript source analysis primitives. Phase 4C added raw-code bloc
 
 - **Tech stack**: Godot 4.4 stable, GDScript.
 - **Planning boundary**: The current work is planning and documentation only.
-- **No commit or push**: Planning files are created in the repository but are not committed.
+- **Git status**: The initial planning set is committed as `ec17f51` on `dev` and is on `origin/dev`. The final correction commit is on `dev` and is not yet pushed. Do not push more changes without a request.
 - **Existing block set**: Phase 4D must reuse the existing block definitions.
 - **Conservative fallback**: A match must prove token equivalence and complete source coverage. If it cannot, the source stays as a raw-code block.
 - **Entry scope**: Convert one managed function body at a time.
+- **Parser errors**: Return an error result with the original body source and no partial conversion.
 
 ## Key Decisions
 
@@ -60,8 +62,11 @@ Phase 4B added GDScript source analysis primitives. Phase 4C added raw-code bloc
 | Comment and blank-line raw representation | Keeps all source content in order | Planned |
 | One managed function body per conversion call | Matches Phase 4B/4C ownership and keeps tests small | Planned |
 | Small initial template set from block inventory | Avoids broad, unreliable mappings | Planned |
+| Move with Keys exact eight-line sequence match | Prevents partial multiline conversion | Planned |
+| Deterministic parser error result with original source | Prevents partial conversion on bad input | Planned |
 | API-only conversion in Phase 4D | Keeps Phase 4E UI out of scope | Planned |
+| Automated Phase 4D tests and separate manual Phase 4C regression check | No editor import path exists for Phase 4D yet | Planned |
 
 ---
 
-*Last updated: 2026-12-18 after design decision review*
+*Last updated: 2026-12-18 after final design corrections*

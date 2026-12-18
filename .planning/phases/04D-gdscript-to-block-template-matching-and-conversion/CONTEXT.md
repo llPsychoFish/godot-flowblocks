@@ -16,11 +16,13 @@ Recognize supported GDScript statements and expressions and map them to the corr
 - **D-04:** Reuse the existing block definitions and existing raw-code representation. Do not add block types.
 - **D-05:** Keep Phase 4B and Phase 4C behavior unchanged. Phase 4D adds new modules and tests.
 - **D-06:** Keep conversion API-only in Phase 4D. Do not add Phase 4E synchronization UI or automatic file watching.
-- **D-07:** If source analysis reports a tokenizer or parser error, do not convert the affected statement or function body. Keep the source raw.
+- **D-07:** If source analysis reports a tokenizer or parser error for the requested function body, the converter must return an error result that contains the original function-body source and no AST nodes. It must never return a partial conversion. This contract is deterministic and is covered by tests.
 - **D-08:** Convert one managed function body at a time. The converter receives the body source and context, and returns ordered FlowBlocks AST nodes. Do not convert whole generated files, headers, wrappers, declarations, or unrelated functions. Those stay under Phase 4B splitter and Phase 4C preservation responsibility.
 - **D-09:** Standalone comments and blank lines become raw-code blocks at the function-body level, in source order. Consecutive comments and blank lines may group into one raw-code block. Inline comments cause the entire affected statement to fall back to raw code. Comments inside an unsupported compound statement stay in that statement's raw block. Blank lines must never disappear. A supported compound statement that contains internal comments or blank lines stays raw as one block, so no mixed converted/raw child layout is created.
 - **D-10:** A successful token round-trip comparison is not proof that all source content is preserved. The converter must also run a source coverage check over the function body: every code token, comment, and blank-line span must be represented exactly once by either a converted statement or a raw block. If coverage fails, keep the affected unit raw or return an error without partial conversion.
 - **D-11:** Start with a small supported template set chosen from existing blocks with unambiguous, reversible mappings: simple function calls, supported property setters, supported variable setters, simple input conditions, the exact Move with Keys multiline template, and basic supported control structures. Every template has positive and negative fixtures. Expand only when tests show reliable conversion.
+- **D-12:** Match the Move with Keys multiline template as one exact eight-line sequence of sibling statements anchored at `var dir = Vector2()`. The eight lines must be contiguous at the same indentation with no comment or blank line between them. Bind only the four key strings and speed expression. Convert the whole sequence into one existing `characterbody2d_move` block node. If a candidate starts at line 1 but fails to match all eight lines exactly, keep every node in the scanned candidate window raw and do not convert any of its lines individually. Surrounding statements remain independent.
+- **D-13:** Separate automated Phase 4D testing from manual editor testing. Phase 4D is API-only, so automated tests must prove converter output, regeneration, serialization, and GDScript validation. The manual editor check covers existing Phase 4C regression behavior only: raw block display, duplication, and visual edits using a workspace built through existing Phase 4C paths. Do not imply that the editor can import Phase 4D conversion results before editor integration exists.
 
 ## Resolved Design Decisions
 
@@ -29,6 +31,9 @@ Recognize supported GDScript statements and expressions and map them to the corr
 - Compound-statement fallback: atomic whole-compound raw fallback (D-02, D-09).
 - Preserving source content: token round-trip plus source coverage check (D-03, D-10).
 - Initial template set: small inventory-backed set with positive and negative fixtures (D-11).
+- Move with Keys matching: exact eight-line sibling sequence anchored at line 1, with whole-window raw rejection on near match (D-12).
+- Parser error behavior: deterministic error result with original body source and no partial conversion (D-07).
+- Testing boundary: automated Phase 4D API tests and separate manual Phase 4C regression check (D-13).
 
 ## Unresolved Design Decisions
 

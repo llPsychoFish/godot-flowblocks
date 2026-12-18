@@ -124,8 +124,17 @@ Ambiguous or tricky examples:
 
 ### Move with Keys multiline template
 
-- `characterbody2d_move` has an exact seven-line `code_template`: `var dir = Vector2()`, key checks for right/left/down/up, normalize, `velocity = dir*{speed}`, `move_and_slide()`.
-- Match it as one exact multiline statement sequence with bound key names and speed. Any changed line, extra statement, or different variable name stays raw.
+- `characterbody2d_move` has an exact eight-line `code_template`:
+  1. `var dir = Vector2()`
+  2. `dir.x += float(Input.is_key_pressed(OS.find_keycode_from_string(str({right}))))`
+  3. `dir.x -= float(Input.is_key_pressed(OS.find_keycode_from_string(str({left}))))`
+  4. `dir.y += float(Input.is_key_pressed(OS.find_keycode_from_string(str({down}))))`
+  5. `dir.y -= float(Input.is_key_pressed(OS.find_keycode_from_string(str({up}))))`
+  6. `dir = dir.normalized()`
+  7. `velocity = dir*{speed}`
+  8. `move_and_slide()`
+- Match it as one exact sequence of eight sibling statements with bound key names and speed. See the multiline sequence rules below.
+- Any changed line, extra statement, missing line, inserted comment or blank line, or different variable name stays raw as a whole candidate window.
 
 ### Basic supported control structures
 
@@ -162,13 +171,31 @@ Phase 4D will add a new matcher and converter layer in `addons/block_code/script
 - If two or more templates match, return ambiguous.
 - If a template can bind parameters in more than one way, return ambiguous.
 - If any embedded expression cannot match a supported value template or allowed literal/identifier form, return unsupported.
-- If the parser or tokenizer reports an error for the function body, keep the source raw or return an error result without partial conversion.
+- If the parser or tokenizer reports an error for the function body, the converter returns an error result with the original function-body source and no AST nodes. It never returns a partial conversion.
 
 ### Whole-statement raw fallback
 
 - On unsupported or ambiguous, create one `raw_code` node with the exact statement source text.
 - For a compound statement, if any part fails, keep the entire compound statement in one raw-code block. Do not convert some children and keep others raw.
 - Keep source order: each converted block or raw block occupies the same statement slot as it did in the source.
+
+### Multiline sequence matching (Move with Keys)
+
+The Move with Keys template is eight sibling statements in the Phase 4B statement tree, not one statement node. Match it with explicit sequence rules:
+
+- Start only at a statement node whose line matches line 1 (`var dir = Vector2()`) exactly.
+- Take the next seven sibling statement nodes at the same indentation. They must be contiguous in source, with no comment or blank line between any two lines.
+- Compare all eight lines against the exact template. Bind only the four key strings and the speed expression. Do not accept other variable names such as `direction`.
+- On an exact full match, create one existing `characterbody2d_move` AST node for the complete sequence. The block's own multiline `code_template` regenerates all eight lines. The eight source nodes are consumed as one visual block.
+- If a candidate starts at line 1 but cannot complete the exact eight-line sequence, keep every node in the scanned candidate window raw. Do not convert any line from that window on its own, including `move_and_slide()`.
+- The scanned candidate window starts at line 1 and covers the available consecutive same-indent sibling nodes up to eight. A missing line, extra statement inside the window, or comment/blank gap rejects the whole window.
+- Statements before and after the window stay independent. They convert or stay raw by their own rules. An extra statement after a complete eight-line match is outside the window.
+- If line 1 is absent, the remaining lines are not a Move with Keys candidate. Normal statement matching applies, so a standalone `move_and_slide()` can still map to `characterbody2d_move_and_slide`.
+
+### Parser and tokenizer errors
+
+- A tokenizer or parser error for the requested function body returns an error result that contains the original function-body source and no AST nodes.
+- No partial conversion is returned on error.
 
 ### Comments and blank lines
 
@@ -214,12 +241,14 @@ Phase 4D needs:
 - A matcher that returns matched, ambiguous, or unsupported results.
 - A source coverage checker that includes comments and blank lines.
 - A converter with a one-managed-function-body API that turns matches into ordered block AST or serialization nodes and failures or trivia into raw-code nodes.
-- Tests for exact matches, near misses, ambiguity, unsupported expressions, compound fallback, comment/blank-line representation, source coverage, order, serialization, and regression parity.
+- Tests for exact matches, near misses, ambiguity, unsupported expressions, compound fallback, comment/blank-line representation, source coverage, Move with Keys sequence matching and near-match rejection, parser error contract, order, serialization, and regression parity.
 
 ## Risks
 
 - Patterns may be too broad and match semantically different code. Mitigation: exact token matching plus token round-trip proof.
 - Patterns may be too narrow and create too many raw blocks. Mitigation: add templates incrementally with positive tests for each.
+- A multiline template could match only part of its statement sequence. Mitigation: exact eight-line sibling window matching and whole-window raw rejection.
+- Parser errors could produce partial output. Mitigation: deterministic error result with original source and no nodes.
 - Partial conversion can reorder or change semantics. Mitigation: whole-statement and whole-compound fallback.
 - Token comparison can hide lost comments or blank lines. Mitigation: independent source coverage check.
 - Inline comments can silently drop. Mitigation: inline comment forces statement raw fallback.

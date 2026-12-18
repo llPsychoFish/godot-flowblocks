@@ -16,5 +16,7 @@ Plans:
 2. Unsupported, ambiguous, or partially matched GDScript becomes a raw-code block.
 3. Raw-code blocks preserve source text, comments, blank lines, and execution order.
 4. Projects without raw or preserved content generate byte-identical scripts.
-5. Each task has automated tests; tasks that affect editor behavior also have a manual editor check.
+5. Each task has automated tests. Phase 4D API behavior is tested automatically; manual editor checks cover only existing Phase 4C regression behavior.
 6. A mixed managed function body with supported statements, unsupported statements, comments, blank lines, and an unsupported compound child converts, regenerates with no lost source content, keeps order, and passes GDScript validation.
+7. Move with Keys matches only the exact complete eight-line sequence as one block. A near-match stays raw as a whole window.
+8. A tokenizer or parser error returns an error result with the original body source and no partial conversion.
