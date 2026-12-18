@@ -7,6 +7,7 @@ extends RefCounted
 
 const Tokenizer = preload("res://addons/block_code/script_sync/gdscript_tokenizer.gd")
 const BlocksCatalog = preload("res://addons/block_code/code_generation/blocks_catalog.gd")
+const VariableDefinition = preload("res://addons/block_code/code_generation/variable_definition.gd")
 
 const STATUS_MATCHED := &"matched"
 const STATUS_AMBIGUOUS := &"ambiguous"
@@ -18,6 +19,7 @@ const KIND_VALUE := "value"
 const KIND_MULTILINE := "multiline"
 
 const DYNAMIC_VARIABLE_SETTER := "variable_setter"
+
 
 static var _templates: Array = []
 
@@ -57,6 +59,7 @@ class Template:
 	var block_name_pattern: String = ""
 	var dynamic_kind: String = ""
 	var kind: String = KIND_STATEMENT
+	var result_type: String = ""
 	var source_template: String = ""
 	var parameter_types: Dictionary = {}
 	var fixed_arguments: Dictionary = {}
@@ -171,16 +174,17 @@ static func match_source(source: String, context: Dictionary = {}) -> MatchResul
 		return error_result(source, tokenizer.errors)
 
 	var matches: Array = []
+	var match_memo: Dictionary = {}
 	var templates: Array = get_templates()
 	for template in templates:
 		if not _template_applicable(template, context):
 			continue
 		var binding_sets: Array = []
 		if template.kind == KIND_MULTILINE:
-			binding_sets = _match_multiline_template(template, source, context)
+			binding_sets = _match_multiline_template(template, source, context, match_memo)
 		else:
 			var code_tokens := _filter_newline_tokens(source_tokens)
-			binding_sets = _match_template_tokens(template, code_tokens, context, source, 0)
+			binding_sets = _match_template_tokens(template, code_tokens, context, source, 0, match_memo)
 		for bindings in binding_sets:
 			if template.dynamic_kind == DYNAMIC_VARIABLE_SETTER:
 				if not _is_managed_variable(template, bindings, context):
@@ -218,6 +222,78 @@ static func _template_applicable(template: Template, context: Dictionary) -> boo
 	return template.target_node_class in parents
 
 
+static func _managed_variables(context: Dictionary) -> Dictionary:
+	var result: Dictionary = {}
+	var raw_variables = context.get("managed_variables", {})
+	if raw_variables is Dictionary:
+		for variable_name in raw_variables.keys():
+			result[str(variable_name)] = _coerce_variable_type(raw_variables[variable_name])
+	elif raw_variables is Array:
+		for item in raw_variables:
+			if item is VariableDefinition:
+				result[str(item.var_name)] = int(item.var_type)
+			elif item is Dictionary:
+				var variable_name := str(item.get("var_name", item.get("name", "")))
+				if variable_name.is_empty():
+					continue
+				var variable_type = item.get("var_type", item.get("type", TYPE_NIL))
+				result[variable_name] = _coerce_variable_type(variable_type)
+			elif item is String:
+				result[item] = TYPE_NIL
+	return result
+
+
+static func _coerce_variable_type(value: Variant) -> int:
+	if value is int:
+		return int(value)
+	return TYPE_NIL
+
+
+static func _managed_variable_type(context: Dictionary, variable_name: String) -> String:
+	var variables := _managed_variables(context)
+	if not variables.has(variable_name):
+		return ""
+	return _type_name(int(variables[variable_name]))
+
+
+static func _type_name(type_id: int) -> String:
+	match type_id:
+		TYPE_STRING:
+			return "STRING"
+		TYPE_INT:
+			return "INT"
+		TYPE_FLOAT:
+			return "FLOAT"
+		TYPE_BOOL:
+			return "BOOL"
+		TYPE_VECTOR2:
+			return "VECTOR2"
+	return ""
+
+
+static func _type_compatible(actual_type: String, expected_type: String) -> bool:
+	if actual_type.is_empty() or expected_type.is_empty():
+		return false
+	if actual_type == expected_type:
+		return true
+	if expected_type == "FLOAT" and actual_type == "INT":
+		return true
+	return false
+
+
+static func _literal_type(token) -> String:
+	if token.type == Tokenizer.TOKEN_STRING:
+		return "STRING"
+	if token.type == Tokenizer.TOKEN_NUMBER:
+		if token.text.contains(".") or token.text.contains("e") or token.text.contains("E"):
+			return "FLOAT"
+		return "INT"
+	if token.type == Tokenizer.TOKEN_IDENTIFIER:
+		if token.text == "true" or token.text == "false":
+			return "BOOL"
+	return ""
+
+
 static func _is_managed_variable(
 	template: Template,
 	bindings: Dictionary,
@@ -226,11 +302,10 @@ static func _is_managed_variable(
 	if not bindings.has("var_name"):
 		return false
 	var binding: Binding = bindings["var_name"]
-	var managed_variables: Array = context.get("managed_variables", [])
-	for variable_name in managed_variables:
-		if str(variable_name) == binding.source:
-			return true
-	return false
+	var variables := _managed_variables(context)
+	if not variables.has(binding.source):
+		return false
+	return not _type_name(int(variables[binding.source])).is_empty()
 
 
 static func _match_template_tokens(
@@ -238,10 +313,26 @@ static func _match_template_tokens(
 	tokens: Array,
 	context: Dictionary,
 	source_text: String,
-	base_offset: int
+	base_offset: int,
+	memo: Dictionary
 ) -> Array:
+	if tokens.is_empty():
+		return []
+	var memo_key := "%s|%s|%d|%d|%d" % [
+		template.id,
+		source_text,
+		base_offset,
+		int(tokens[0].start_offset),
+		int(tokens[tokens.size() - 1].end_offset),
+	]
+	if memo.has(memo_key):
+		var cached = memo[memo_key]
+		if cached == null:
+			return []
+		return cached
+	memo[memo_key] = null
 	var items: Array = _pattern_items(template.source_template)
-	return _match_items(
+	var result: Array = _match_items(
 		template,
 		tokens,
 		0,
@@ -250,8 +341,11 @@ static func _match_template_tokens(
 		source_text,
 		base_offset,
 		{},
-		context
+		context,
+		memo
 	)
+	memo[memo_key] = result
+	return result
 
 
 static func _match_items(
@@ -263,7 +357,8 @@ static func _match_items(
 	source_text: String,
 	base_offset: int,
 	bindings: Dictionary,
-	context: Dictionary
+	context: Dictionary,
+	memo: Dictionary
 ) -> Array:
 	if item_index >= items.size():
 		if token_index == tokens.size():
@@ -286,7 +381,8 @@ static func _match_items(
 			source_text,
 			base_offset,
 			bindings,
-			context
+			context,
+			memo
 		)
 
 	var parameter_name := str(item["name"])
@@ -295,12 +391,15 @@ static func _match_items(
 	for end_index in range(token_index + 1, tokens.size() + 1):
 		var slice: Array = tokens.slice(token_index, end_index)
 		var slice_bindings: Array = _bind_placeholder(
+			template,
 			parameter_name,
 			allowed_type,
 			slice,
 			source_text,
 			base_offset,
-			context
+			bindings,
+			context,
+			memo
 		)
 		for binding in slice_bindings:
 			var next_bindings: Dictionary = bindings.duplicate()
@@ -314,42 +413,85 @@ static func _match_items(
 				source_text,
 				base_offset,
 				next_bindings,
-				context
+				context,
+				memo
 			))
 	return results
 
 
 static func _bind_placeholder(
+	template: Template,
 	parameter_name: String,
-	allowed_type: String,
+	allowed_spec: String,
 	slice: Array,
 	source_text: String,
 	base_offset: int,
-	context: Dictionary
+	bindings: Dictionary,
+	context: Dictionary,
+	memo: Dictionary
 ) -> Array:
 	if slice.is_empty():
 		return []
-	if allowed_type != "value":
-		var binding := _make_atom_binding(parameter_name, allowed_type, slice, source_text, base_offset)
-		if binding == null:
+
+	if allowed_spec == "identifier":
+		if slice.size() != 1:
 			return []
-		return [binding]
+		var identifier_token = slice[0]
+		if identifier_token.type != Tokenizer.TOKEN_IDENTIFIER:
+			return []
+		if identifier_token.text == "true" or identifier_token.text == "false":
+			return []
+		return [_make_span_binding(parameter_name, slice, source_text, base_offset)]
+
+	var expected_type := ""
+	var literal_only := false
+	if allowed_spec == "variable_value":
+		if template.dynamic_kind != DYNAMIC_VARIABLE_SETTER:
+			return []
+		if not bindings.has("var_name"):
+			return []
+		var variable_binding: Binding = bindings["var_name"]
+		expected_type = _managed_variable_type(context, variable_binding.source)
+		if expected_type.is_empty():
+			return []
+	elif allowed_spec.begins_with("literal:"):
+		expected_type = allowed_spec.substr("literal:".length())
+		literal_only = true
+	elif allowed_spec.begins_with("value:"):
+		expected_type = allowed_spec.substr("value:".length())
+	else:
+		return []
+
+	if expected_type.is_empty():
+		return []
 
 	var results: Array = []
 	if slice.size() == 1:
-		var atom_binding := _make_atom_binding(
-			parameter_name, "value_atom", slice, source_text, base_offset
-		)
-		if atom_binding != null:
-			results.append(atom_binding)
+		var token = slice[0]
+		var literal_type := _literal_type(token)
+		if not literal_type.is_empty():
+			if _type_compatible(literal_type, expected_type):
+				results.append(_make_span_binding(parameter_name, slice, source_text, base_offset))
+			return results
+		if literal_only:
+			return []
+		if token.type == Tokenizer.TOKEN_IDENTIFIER:
+			var variable_type := _managed_variable_type(context, token.text)
+			if not variable_type.is_empty() and _type_compatible(variable_type, expected_type):
+				results.append(_make_span_binding(parameter_name, slice, source_text, base_offset))
+
+	if literal_only:
+		return results
 
 	for value_template in get_templates():
 		if value_template.kind != KIND_VALUE:
 			continue
+		if not _type_compatible(value_template.result_type, expected_type):
+			continue
 		if not _template_applicable(value_template, context):
 			continue
 		var value_bindings: Array = _match_template_tokens(
-			value_template, slice, context, source_text, base_offset
+			value_template, slice, context, source_text, base_offset, memo
 		)
 		for nested_bindings in value_bindings:
 			var binding := Binding.new(
@@ -365,42 +507,20 @@ static func _bind_placeholder(
 	return results
 
 
-static func _make_atom_binding(
+static func _make_span_binding(
 	parameter_name: String,
-	allowed_type: String,
 	slice: Array,
 	source_text: String,
 	base_offset: int
 ) -> Binding:
-	if slice.size() != 1:
-		return null
-	var token = slice[0]
-	var valid := false
-	match allowed_type:
-		"string":
-			valid = token.type == Tokenizer.TOKEN_STRING
-		"number":
-			valid = token.type == Tokenizer.TOKEN_NUMBER
-		"identifier":
-			valid = token.type == Tokenizer.TOKEN_IDENTIFIER
-		"bool":
-			valid = token.type == Tokenizer.TOKEN_IDENTIFIER and (token.text == "true" or token.text == "false")
-		"value_atom":
-			valid = (
-				token.type == Tokenizer.TOKEN_STRING
-				or token.type == Tokenizer.TOKEN_NUMBER
-				or token.type == Tokenizer.TOKEN_IDENTIFIER
-			)
-		_:
-			valid = false
-	if not valid:
-		return null
+	var first_token = slice[0]
+	var last_token = slice[slice.size() - 1]
 	return Binding.new(
 		parameter_name,
 		_binding_source(slice, source_text),
-		base_offset + int(token.start_offset),
-		base_offset + int(token.end_offset),
-		token.type
+		base_offset + int(first_token.start_offset),
+		base_offset + int(last_token.end_offset),
+		str(first_token.type)
 	)
 
 
@@ -454,25 +574,26 @@ static func _append_literal_items(items: Array, literal_text: String) -> void:
 static func _match_multiline_template(
 	template: Template,
 	source: String,
-	context: Dictionary
+	context: Dictionary,
+	memo: Dictionary
 ) -> Array:
-	var source_lines := _split_lines(source)
-	var template_lines := _split_lines(template.source_template)
+	var source_lines := _original_line_spans(source)
+	var template_lines := _split_template_lines(template.source_template)
 	if source_lines.size() != template_lines.size():
 		return []
 	if source_lines.is_empty():
 		return []
 
 	var results: Array = [{}]
-	var line_start_offset := 0
 	for line_index in range(template_lines.size()):
-		var line_text: String = source_lines[line_index]
-		var line_tokens: Array = []
+		var line_info: Dictionary = source_lines[line_index]
+		var line_text := str(line_info["text"])
+		var line_start_offset := int(line_info["start"])
 		var tokenizer = Tokenizer.new()
 		var raw_tokens: Array = tokenizer.tokenize(line_text)
 		if not tokenizer.errors.is_empty():
 			return []
-		line_tokens = _filter_newline_tokens(raw_tokens)
+		var line_tokens := _filter_newline_tokens(raw_tokens)
 		var line_items: Array = _pattern_items(template_lines[line_index])
 		var next_results: Array = []
 		for bindings in results:
@@ -485,25 +606,49 @@ static func _match_multiline_template(
 				line_text,
 				line_start_offset,
 				bindings,
-				context
+				context,
+				memo
 			)
 			next_results.append_array(line_matches)
 		results = next_results
 		if results.is_empty():
 			return []
-		line_start_offset += line_text.length() + 1
 	return results
 
 
-static func _split_lines(text: String) -> Array[String]:
-	var normalized := text.replace("\r\n", "\n").replace("\r", "\n")
-	if normalized.ends_with("\n"):
-		normalized = normalized.substr(0, normalized.length() - 1)
-	if normalized.is_empty():
-		return []
-	var result: Array[String] = []
-	for line in normalized.split("\n"):
-		result.append(line)
+static func _original_line_spans(source: String) -> Array:
+	var result: Array = []
+	var length := source.length()
+	if length == 0:
+		return result
+	var line_start := 0
+	var index := 0
+	while index < length:
+		var character := source[index]
+		if character == "\r" or character == "\n":
+			result.append({
+				"text": source.substr(line_start, index - line_start),
+				"start": line_start,
+			})
+			if character == "\r" and index + 1 < length and source[index + 1] == "\n":
+				index += 2
+			else:
+				index += 1
+			line_start = index
+		else:
+			index += 1
+	if line_start < length:
+		result.append({
+			"text": source.substr(line_start, length - line_start),
+			"start": line_start,
+		})
+	return result
+
+
+static func _split_template_lines(text: String) -> Array:
+	var result: Array = []
+	for line_info in _original_line_spans(text):
+		result.append(str(line_info["text"]))
 	return result
 
 
@@ -514,7 +659,7 @@ static func _build_templates() -> Array:
 		"block_name": "print",
 		"kind": KIND_STATEMENT,
 		"source_template": "print({text})",
-		"parameter_types": {"text": "value"},
+		"parameter_types": {"text": "value:STRING"},
 		"positive_fixture": "print(\"hello\")",
 		"negative_fixture": "print()",
 	}))
@@ -541,7 +686,7 @@ static func _build_templates() -> Array:
 		"block_name": "add_to_group",
 		"kind": KIND_STATEMENT,
 		"source_template": "add_to_group({group})",
-		"parameter_types": {"group": "string"},
+		"parameter_types": {"group": "value:STRING"},
 		"positive_fixture": "add_to_group(\"enemies\")",
 		"negative_fixture": "add_to_group(1)",
 	}))
@@ -586,7 +731,7 @@ static func _build_templates() -> Array:
 		"block_name": "CanvasItem_set_visible",
 		"kind": KIND_STATEMENT,
 		"source_template": "visible = {value}",
-		"parameter_types": {"value": "bool"},
+		"parameter_types": {"value": "value:BOOL"},
 		"target_node_class": "CanvasItem",
 		"positive_fixture": "visible = true",
 		"negative_fixture": "visible = 1",
@@ -597,7 +742,7 @@ static func _build_templates() -> Array:
 		"block_name": "AudioStreamPlayer_set_stream_paused",
 		"kind": KIND_STATEMENT,
 		"source_template": "stream_paused = {value}",
-		"parameter_types": {"value": "bool"},
+		"parameter_types": {"value": "value:BOOL"},
 		"target_node_class": "AudioStreamPlayer",
 		"positive_fixture": "stream_paused = false",
 		"negative_fixture": "stream_paused = 0",
@@ -608,7 +753,7 @@ static func _build_templates() -> Array:
 		"block_name": "CPUParticles2D_set_emitting",
 		"kind": KIND_STATEMENT,
 		"source_template": "emitting = {value}",
-		"parameter_types": {"value": "bool"},
+		"parameter_types": {"value": "value:BOOL"},
 		"target_node_class": "CPUParticles2D",
 		"positive_fixture": "emitting = true",
 		"negative_fixture": "emitting = 1",
@@ -619,7 +764,7 @@ static func _build_templates() -> Array:
 		"block_name": "RigidBody2D_set_mass",
 		"kind": KIND_STATEMENT,
 		"source_template": "mass = {value}",
-		"parameter_types": {"value": "number"},
+		"parameter_types": {"value": "value:FLOAT"},
 		"target_node_class": "RigidBody2D",
 		"positive_fixture": "mass = 2.0",
 		"negative_fixture": "mass = \"heavy\"",
@@ -630,7 +775,7 @@ static func _build_templates() -> Array:
 		"block_name": "RigidBody2D_set_angular_velocity",
 		"kind": KIND_STATEMENT,
 		"source_template": "angular_velocity = {value}",
-		"parameter_types": {"value": "number"},
+		"parameter_types": {"value": "value:FLOAT"},
 		"target_node_class": "RigidBody2D",
 		"positive_fixture": "angular_velocity = 3.5",
 		"negative_fixture": "angular_velocity = true",
@@ -641,7 +786,7 @@ static func _build_templates() -> Array:
 		"block_name": "Node2D_set_rotation_degrees",
 		"kind": KIND_STATEMENT,
 		"source_template": "rotation_degrees = {value}",
-		"parameter_types": {"value": "number"},
+		"parameter_types": {"value": "value:FLOAT"},
 		"target_node_class": "Node2D",
 		"positive_fixture": "rotation_degrees = 45",
 		"negative_fixture": "rotation_degrees = \"45\"",
@@ -653,15 +798,16 @@ static func _build_templates() -> Array:
 		"block_name_pattern": "set_var_%s",
 		"kind": KIND_STATEMENT,
 		"source_template": "{var_name} = {value}",
-		"parameter_types": {"var_name": "identifier", "value": "value"},
+		"parameter_types": {"var_name": "identifier", "value": "variable_value"},
 		"positive_fixture": "score = 1",
 		"negative_fixture": "score =",
-		"fixture_context": {"managed_variables": ["score"]},
+		"fixture_context": {"managed_variables": {"score": TYPE_INT}},
 	}))
 	templates.append(_template({
 		"id": "is_on_floor",
 		"block_name": "characterbody2d_is_on_floor",
 		"kind": KIND_VALUE,
+		"result_type": "BOOL",
 		"source_template": "is_on_floor()",
 		"target_node_class": "CharacterBody2D",
 		"positive_fixture": "is_on_floor()",
@@ -672,8 +818,9 @@ static func _build_templates() -> Array:
 		"id": "input_action_pressed",
 		"block_name": "is_input_actioned",
 		"kind": KIND_VALUE,
+		"result_type": "BOOL",
 		"source_template": "Input.is_action_pressed({action_name})",
-		"parameter_types": {"action_name": "string"},
+		"parameter_types": {"action_name": "literal:STRING"},
 		"fixed_arguments": {"action": "pressed"},
 		"positive_fixture": "Input.is_action_pressed('move_left')",
 		"negative_fixture": "Input.is_action_pressed(1)",
@@ -682,8 +829,9 @@ static func _build_templates() -> Array:
 		"id": "input_action_just_pressed",
 		"block_name": "is_input_actioned",
 		"kind": KIND_VALUE,
+		"result_type": "BOOL",
 		"source_template": "Input.is_action_just_pressed({action_name})",
-		"parameter_types": {"action_name": "string"},
+		"parameter_types": {"action_name": "literal:STRING"},
 		"fixed_arguments": {"action": "just_pressed"},
 		"positive_fixture": "Input.is_action_just_pressed('jump')",
 		"negative_fixture": "Input.is_action_just_pressed(1)",
@@ -692,8 +840,9 @@ static func _build_templates() -> Array:
 		"id": "input_action_just_released",
 		"block_name": "is_input_actioned",
 		"kind": KIND_VALUE,
+		"result_type": "BOOL",
 		"source_template": "Input.is_action_just_released({action_name})",
-		"parameter_types": {"action_name": "string"},
+		"parameter_types": {"action_name": "literal:STRING"},
 		"fixed_arguments": {"action": "just_released"},
 		"positive_fixture": "Input.is_action_just_released('jump')",
 		"negative_fixture": "Input.is_action_just_released(1)",
@@ -702,8 +851,9 @@ static func _build_templates() -> Array:
 		"id": "vector2",
 		"block_name": "vector2",
 		"kind": KIND_VALUE,
+		"result_type": "VECTOR2",
 		"source_template": "Vector2({x}, {y})",
-		"parameter_types": {"x": "number", "y": "number"},
+		"parameter_types": {"x": "value:FLOAT", "y": "value:FLOAT"},
 		"positive_fixture": "Vector2(1, 2)",
 		"negative_fixture": "Vector2(1)",
 	}))
@@ -712,18 +862,20 @@ static func _build_templates() -> Array:
 			"id": "compare_%s" % operator_text,
 			"block_name": "compare",
 			"kind": KIND_VALUE,
-			"source_template": "{left} %s {right}" % operator_text,
-			"parameter_types": {"left": "value_atom", "right": "value_atom"},
+			"result_type": "BOOL",
+			"source_template": "{float1} %s {float2}" % operator_text,
+			"parameter_types": {"float1": "value:FLOAT", "float2": "value:FLOAT"},
 			"fixed_arguments": {"op": operator_text},
-			"positive_fixture": "a %s 1" % operator_text,
-			"negative_fixture": "a %s" % operator_text,
+			"positive_fixture": "1 %s 2" % operator_text,
+			"negative_fixture": "1 %s" % operator_text,
 		}))
 	templates.append(_template({
 		"id": "and",
 		"block_name": "and",
 		"kind": KIND_VALUE,
-		"source_template": "{left} and {right}",
-		"parameter_types": {"left": "value_atom", "right": "value_atom"},
+		"result_type": "BOOL",
+		"source_template": "{bool1} and {bool2}",
+		"parameter_types": {"bool1": "value:BOOL", "bool2": "value:BOOL"},
 		"positive_fixture": "true and false",
 		"negative_fixture": "true and",
 	}))
@@ -731,8 +883,9 @@ static func _build_templates() -> Array:
 		"id": "or",
 		"block_name": "or",
 		"kind": KIND_VALUE,
-		"source_template": "{left} or {right}",
-		"parameter_types": {"left": "value_atom", "right": "value_atom"},
+		"result_type": "BOOL",
+		"source_template": "{bool1} or {bool2}",
+		"parameter_types": {"bool1": "value:BOOL", "bool2": "value:BOOL"},
 		"positive_fixture": "true or false",
 		"negative_fixture": "true or",
 	}))
@@ -740,8 +893,9 @@ static func _build_templates() -> Array:
 		"id": "not",
 		"block_name": "not",
 		"kind": KIND_VALUE,
-		"source_template": "not {value}",
-		"parameter_types": {"value": "value"},
+		"result_type": "BOOL",
+		"source_template": "not {bool}",
+		"parameter_types": {"bool": "value:BOOL"},
 		"positive_fixture": "not true",
 		"negative_fixture": "not",
 	}))
@@ -750,7 +904,7 @@ static func _build_templates() -> Array:
 		"block_name": "if",
 		"kind": KIND_STATEMENT,
 		"source_template": "if {condition}:",
-		"parameter_types": {"condition": "value"},
+		"parameter_types": {"condition": "value:BOOL"},
 		"positive_fixture": "if is_on_floor():",
 		"negative_fixture": "if is_on_floor(): pass",
 		"fixture_context": {"node_class": "CharacterBody2D"},
@@ -760,7 +914,7 @@ static func _build_templates() -> Array:
 		"block_name": "else_if",
 		"kind": KIND_STATEMENT,
 		"source_template": "elif {condition}:",
-		"parameter_types": {"condition": "value"},
+		"parameter_types": {"condition": "value:BOOL"},
 		"positive_fixture": "elif is_on_floor():",
 		"negative_fixture": "else if is_on_floor():",
 		"fixture_context": {"node_class": "CharacterBody2D"},
@@ -778,7 +932,7 @@ static func _build_templates() -> Array:
 		"block_name": "while",
 		"kind": KIND_STATEMENT,
 		"source_template": "while {condition}:",
-		"parameter_types": {"condition": "value"},
+		"parameter_types": {"condition": "value:BOOL"},
 		"positive_fixture": "while is_on_floor():",
 		"negative_fixture": "while:",
 		"fixture_context": {"node_class": "CharacterBody2D"},
@@ -787,8 +941,8 @@ static func _build_templates() -> Array:
 		"id": "for",
 		"block_name": "for",
 		"kind": KIND_STATEMENT,
-		"source_template": "for __i in {count}:",
-		"parameter_types": {"count": "value"},
+		"source_template": "for __i in {number}:",
+		"parameter_types": {"number": "value:INT"},
 		"positive_fixture": "for __i in 3:",
 		"negative_fixture": "for i in 3:",
 	}))
@@ -807,11 +961,11 @@ static func _build_templates() -> Array:
 			"move_and_slide()",
 		]),
 		"parameter_types": {
-			"right": "string",
-			"left": "string",
-			"down": "string",
-			"up": "string",
-			"speed": "value",
+			"right": "literal:STRING",
+			"left": "literal:STRING",
+			"down": "literal:STRING",
+			"up": "literal:STRING",
+			"speed": "value:VECTOR2",
 		},
 		"target_node_class": "CharacterBody2D",
 		"positive_fixture": "\n".join([
@@ -845,6 +999,7 @@ static func _template(spec: Dictionary) -> Template:
 	template.block_name_pattern = str(spec.get("block_name_pattern", ""))
 	template.dynamic_kind = str(spec.get("dynamic_kind", ""))
 	template.kind = str(spec.get("kind", KIND_STATEMENT))
+	template.result_type = str(spec.get("result_type", ""))
 	template.source_template = str(spec.get("source_template", ""))
 	template.parameter_types = spec.get("parameter_types", {}).duplicate(true)
 	template.fixed_arguments = spec.get("fixed_arguments", {}).duplicate(true)

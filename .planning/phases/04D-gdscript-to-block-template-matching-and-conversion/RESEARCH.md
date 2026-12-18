@@ -98,7 +98,7 @@ The first supported set must use existing blocks with unambiguous, reversible ma
 
 Ambiguous or tricky examples:
 
-- `stop()` matches both `animationplayer_stop` and `audiostreamplayer_stop`. It must return ambiguous and stay raw.
+- `stop()` matches both `animationplayer_stop` and `audiostreamplayer_stop`. Its result is context-sensitive: AudioStreamPlayer matches audio stop, AnimationPlayer matches animation stop, a known non-matching class such as CharacterBody2D is unsupported, and missing or empty node class returns ambiguous with both candidates retained and stays raw.
 - `play()` matches `audiostreamplayer_play` only (`play()`), not the multiline `animationplayer_play` template. It may be added only with an explicit target class context and tests.
 - `get_node("path")` is a value block with a quoted path template. Check quote handling by tests before adding it.
 - `print("a" + "b")` needs a supported `concat` value match. If any part is not supported, the whole statement stays raw.
