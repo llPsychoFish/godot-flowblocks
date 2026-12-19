@@ -9,6 +9,7 @@ const BlockScriptSerialization = preload("res://addons/block_code/serialization/
 const BlockSerializationTree = preload("res://addons/block_code/serialization/block_serialization_tree.gd")
 const ASTList = preload("res://addons/block_code/code_generation/ast_list.gd")
 const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
+const Catalog = preload("res://addons/block_code/script_sync/block_template_catalog.gd")
 const ValueBlockSerialization = preload("res://addons/block_code/serialization/value_block_serialization.gd")
 const VariableDefinition = preload("res://addons/block_code/code_generation/variable_definition.gd")
 const Matcher = preload("res://addons/block_code/script_sync/gdscript_block_matcher.gd")
@@ -28,6 +29,11 @@ func _mixed_body() -> String:
 		+ "\tvar unused2 = 5\n"
 		+ "print(\"end\")\n"
 	)
+
+
+class _MatchItemStub:
+	var fixed_arguments: Dictionary = {}
+	var bindings: Dictionary = {}
 
 
 func test_convert_mixed_body_creates_ordered_nodes() -> void:
@@ -185,3 +191,42 @@ func test_convert_unavailable_variable_falls_back_to_raw_code() -> void:
 	assert_eq(result.nodes.size(), 1, "An unmanaged variable assignment must not be silently dropped.")
 	assert_true(RawCode.is_raw_code_definition(result.nodes[0].data), "The unmanaged assignment must become a raw-code block.")
 	assert_eq(result.nodes[0].raw_code, "score = 1", "The raw block must preserve the exact source text.")
+
+
+func test_unresolved_value_block_definition_cannot_produce_successful_conversion() -> void:
+	# A value template whose block definition cannot be resolved must not yield a value node.
+	var null_node: BlockAST.ASTValueNode = Converter._value_node("nonexistent_template", {}, {})
+	assert_null(null_node, "An unresolvable value template must produce a null value node.")
+
+	# A binding whose nested value template cannot be resolved must propagate failure.
+	var failing_binding := Catalog.Binding.new(
+		"value",
+		"",
+		0,
+		0,
+		"",
+		"nonexistent_template",
+		{},
+	)
+	var failed_args := Converter._arguments_from_bindings({"value": failing_binding}, {}, {})
+	assert_null(failed_args, "A failed value binding conversion must propagate as null, not silently drop the argument.")
+
+	var item_binding := Catalog.Binding.new(
+		"condition",
+		"",
+		0,
+		0,
+		"",
+		"nonexistent_template",
+		{},
+	)
+	var item := _MatchItemStub.new()
+	item.bindings = {"condition": item_binding}
+	var def := BlockDefinition.new()
+	def.display_template = "{condition: BOOL}"
+	var failed_item_args := Converter._arguments_from_result(
+		item,
+		def,
+		{},
+	)
+	assert_null(failed_item_args, "A failed item argument conversion must propagate as null, not silently drop the argument.")

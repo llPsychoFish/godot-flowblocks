@@ -76,7 +76,10 @@ static func _item_node(item, definitions_by_name: Dictionary) -> BlockAST.ASTNod
 		return null
 	var node := BlockAST.ASTNode.new()
 	node.data = block_definition
-	node.arguments = _arguments_from_result(item, block_definition, definitions_by_name)
+	var args := _arguments_from_result(item, block_definition, definitions_by_name)
+	if args == null:
+		return null
+	node.arguments = args
 	for child in item.children:
 		var child_node := _item_node(child, definitions_by_name)
 		if child_node == null:
@@ -85,22 +88,23 @@ static func _item_node(item, definitions_by_name: Dictionary) -> BlockAST.ASTNod
 	return node
 
 
-static func _arguments_from_result(item, block_definition, definitions_by_name: Dictionary) -> Dictionary:
+static func _arguments_from_result(item, block_definition, definitions_by_name: Dictionary) -> Variant:
 	var arguments: Dictionary = {}
 	if block_definition == null:
-		return arguments
+		return null
 	for parameter in _display_parameters(block_definition):
 		var name: String = str(parameter)
 		if item.fixed_arguments.has(name):
 			arguments[name] = item.fixed_arguments[name]
 		elif item.bindings.has(name):
 			var value = _binding_value(item.bindings[name], definitions_by_name)
-			if value != null:
-				arguments[name] = value
+			if value == null:
+				return null
+			arguments[name] = value
 	return arguments
 
 
-static func _arguments_from_bindings(bindings: Dictionary, fixed_arguments: Dictionary, definitions_by_name: Dictionary) -> Dictionary:
+static func _arguments_from_bindings(bindings: Dictionary, fixed_arguments: Dictionary, definitions_by_name: Dictionary) -> Variant:
 	var arguments: Dictionary = {}
 	if fixed_arguments != null:
 		for name in fixed_arguments.keys():
@@ -109,8 +113,9 @@ static func _arguments_from_bindings(bindings: Dictionary, fixed_arguments: Dict
 		var name: String = str(parameter)
 		if bindings.has(name):
 			var value = _binding_value(bindings[name], definitions_by_name)
-			if value != null:
-				arguments[name] = value
+			if value == null:
+				return null
+			arguments[name] = value
 	return arguments
 
 
@@ -159,14 +164,18 @@ static func _binding_value(binding, definitions_by_name: Dictionary) -> Variant:
 	return source
 
 
-static func _value_node(template_id: String, bindings: Dictionary, definitions_by_name: Dictionary) -> BlockAST.ASTValueNode:
+static func _value_node(template_id: String, bindings: Dictionary, definitions_by_name: Dictionary) -> Variant:
 	var template: Catalog.Template = _find_template_by_id(template_id)
 	if template == null:
 		return null
 	var block_definition: BlockDefinition = _resolve_block_definition(template.block_name, definitions_by_name)
+	if block_definition == null:
+		return null
 	var node := BlockAST.ASTValueNode.new()
 	node.data = block_definition
 	node.arguments = _arguments_from_bindings(bindings, template.fixed_arguments, definitions_by_name)
+	if node.arguments == null:
+		return null
 	return node
 
 
