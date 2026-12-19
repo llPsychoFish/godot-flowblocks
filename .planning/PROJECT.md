@@ -14,12 +14,12 @@ Convert supported GDScript statements and expressions into the correct existing 
 
 ### Active
 
-- [ ] **Phase 4D-01**: Supported GDScript statements and expressions map to the correct existing FlowBlocks visual blocks.
-- [ ] **Phase 4D-02**: Unsupported, ambiguous, or partially matched GDScript maps to a raw-code block. No partial or best-effort conversion is allowed.
-- [ ] **Phase 4D-03**: Raw-code blocks preserve their source text, comments, blank lines, and execution order.
-- [ ] **Phase 4D-04**: Generated scripts without raw or preserved content remain byte-identical.
-- [ ] **Phase 4D-05**: Each task has automated tests. Phase 4D API behavior is tested automatically; manual editor checks cover only existing Phase 4C regression behavior.
-- [ ] **Phase 4D-06**: One managed function body converts with mixed supported statements, unsupported statements, comments, blank lines, and a compound statement with an unsupported child. Regeneration keeps every source item, keeps order, and passes GDScript validation.
+- [x] **Phase 4D-01**: Supported GDScript statements and expressions map to the correct existing FlowBlocks visual blocks.
+- [x] **Phase 4D-02**: Unsupported, ambiguous, or partially matched GDScript maps to a raw-code block. No partial or best-effort conversion is allowed.
+- [x] **Phase 4D-03**: Raw-code blocks preserve their source text, comments, blank lines, and execution order.
+- [x] **Phase 4D-04**: Generated scripts without raw or preserved content remain byte-identical.
+- [x] **Phase 4D-05**: Each task has automated tests. Phase 4D API behavior is tested automatically; manual editor checks cover only existing Phase 4C regression behavior.
+- [x] **Phase 4D-06**: One managed function body converts with mixed supported statements, unsupported statements, comments, blank lines, and a compound statement with an unsupported child. Regeneration keeps every source item, keeps order, and passes GDScript validation.
 
 ### Out of Scope
 
@@ -42,7 +42,7 @@ Phase 4B added GDScript source analysis primitives. Phase 4C added raw-code bloc
 ## Constraints
 
 - **Tech stack**: Godot 4.4 stable, GDScript.
-- **Planning boundary**: The current work is planning and documentation only.
+- **Planning boundary**: Phase 4D implementation is complete on the `dev` branch. Phase 4D adds new modules and tests only; Phase 4B and 4C behavior is unchanged.
 - **Git status**: The planning commits are on `dev` and on `origin/dev`. Do not push more changes without a request.
 - **Existing block set**: Phase 4D must reuse the existing block definitions.
 - **Conservative fallback**: A match must prove token equivalence and complete source coverage. If it cannot, the source stays as a raw-code block.

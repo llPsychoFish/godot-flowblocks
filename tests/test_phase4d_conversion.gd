@@ -4,16 +4,18 @@ const Converter = preload("res://addons/block_code/script_sync/gdscript_to_block
 const BlocksCatalog = preload("res://addons/block_code/code_generation/blocks_catalog.gd")
 const BlockAST = preload("res://addons/block_code/code_generation/block_ast.gd")
 const BlockDefinition = preload("res://addons/block_code/code_generation/block_definition.gd")
-const BlockScriptSerialization = preload("res://addons/block_code/serialization/block_script_serialization.gd")
 const BlockSerialization = preload("res://addons/block_code/serialization/block_serialization.gd")
+const BlockScriptSerialization = preload("res://addons/block_code/serialization/block_script_serialization.gd")
 const BlockSerializationTree = preload("res://addons/block_code/serialization/block_serialization_tree.gd")
 const ASTList = preload("res://addons/block_code/code_generation/ast_list.gd")
 const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
+const ValueBlockSerialization = preload("res://addons/block_code/serialization/value_block_serialization.gd")
+const VariableDefinition = preload("res://addons/block_code/code_generation/variable_definition.gd")
 const Matcher = preload("res://addons/block_code/script_sync/gdscript_block_matcher.gd")
 const ScriptGenerationContext = preload("res://addons/block_code/code_generation/script_generation_context.gd")
 const ScriptGenerator = preload("res://addons/block_code/code_generation/script_generator.gd")
-const Types = preload("res://addons/block_code/types/types.gd")
 const Validator = preload("res://addons/block_code/script_coexistence/generated_script_validator.gd")
+const Types = preload("res://addons/block_code/types/types.gd")
 
 
 func _mixed_body() -> String:
@@ -101,30 +103,85 @@ func test_convert_then_generate_and_validate() -> void:
 	assert_string_contains(gen.source, "if true:")
 
 
-func test_raw_nodes_survive_serialization_save_and_reload() -> void:
-	var body := _mixed_body()
+func test_conversion_survives_real_serialization_save_and_reload() -> void:
+	var body := "if is_on_floor():\n\tprint(\"a\")\nvar x = 5\n"
 	var result: Converter.ConversionResult = Converter.convert(body, {"node_class": "CharacterBody2D"})
 	assert_true(result.is_ok(), str(result.errors))
-	var trees: Array[BlockSerializationTree] = []
-	for node in result.nodes:
-		if RawCode.is_raw_code_definition(node.data):
-			var raw := BlockSerialization.new(RawCode.RAW_CODE_BLOCK_NAME)
-			raw.raw_code = node.raw_code
-			trees.append(BlockSerializationTree.new(raw, Vector2.ZERO))
-		else:
-			var block := BlockSerialization.new(node.data.name)
-			for argument in node.arguments:
-				block.arguments[argument] = node.arguments[argument]
-			trees.append(BlockSerializationTree.new(block, Vector2.ZERO))
-	var block_script := BlockScriptSerialization.new("Node2D", trees, [], "", 1)
-	var path := "user://phase4d_conversion_test.tres"
+	assert_eq(result.nodes.size(), 2)
+	assert_eq(str(result.nodes[0].data.name), "if")
+	assert_eq(result.nodes[0].children.size(), 1)
+	assert_eq(str(result.nodes[0].children[0].data.name), "print")
+	assert_true(RawCode.is_raw_code_definition(result.nodes[1].data))
+	assert_eq(result.nodes[1].raw_code, "var x = 5\n")
+
+	var ast_list := ASTList.new()
+	var expected_positions := [Vector2(100, 200), Vector2(300, 200)]
+	for index in range(result.nodes.size()):
+		var ast := BlockAST.new()
+		ast.root = result.nodes[index]
+		ast_list.append(ast, expected_positions[index])
+
+	var block_script := BlockScriptSerialization.new("Node2D", [], [], "", 1)
+	block_script.update_from_ast_list(ast_list)
+	assert_eq(block_script.block_serialization_trees.size(), 2)
+	for index in range(2):
+		assert_eq(block_script.block_serialization_trees[index].canvas_position, expected_positions[index], "Canvas position %d must be deterministic before save." % index)
+
+	var path := "user://phase4d_serialization_test.tres"
 	assert_eq(ResourceSaver.save(block_script, path), OK)
-	var loaded = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var loaded: BlockScriptSerialization = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as BlockScriptSerialization
 	assert_not_null(loaded)
-	assert_eq(loaded.block_serialization_trees.size(), trees.size())
-	var found_velocity := false
-	for tree in loaded.block_serialization_trees:
-		if str(tree.root.name) == "raw_code" and str(tree.root.raw_code).contains("var unused = 5"):
-			found_velocity = true
-	assert_true(found_velocity)
+	assert_eq(loaded.block_serialization_trees.size(), 2)
+
+	var if_tree: BlockSerializationTree = loaded.block_serialization_trees[0]
+	assert_eq(str(if_tree.root.name), "if")
+	assert_eq(if_tree.canvas_position, expected_positions[0], "Reloaded canvas position must match the deterministic position.")
+	assert_eq(if_tree.root.children.size(), 1, "The if block must keep its nested print child after reload.")
+	var print_child: BlockSerialization = if_tree.root.children[0]
+	assert_eq(str(print_child.name), "print")
+	assert_eq(print_child.arguments.get("text"), "a", "The print argument must survive serialization reload.")
+	var condition = if_tree.root.arguments.get("condition")
+	assert_not_null(condition, "The condition value-block argument must survive serialization reload.")
+	assert_true(condition is ValueBlockSerialization, "The condition argument must be a value block serialization.")
+	assert_eq(str(condition.name), "characterbody2d_is_on_floor", "The value-block argument name must survive serialization reload.")
+
+	var raw_tree: BlockSerializationTree = loaded.block_serialization_trees[1]
+	assert_eq(str(raw_tree.root.name), "raw_code")
+	assert_eq(raw_tree.canvas_position, expected_positions[1], "Reloaded raw block canvas position must match.")
+	assert_eq(raw_tree.root.raw_code, "var x = 5\n", "Raw source text must survive serialization reload exactly.")
+	assert_true(raw_tree.root.children.is_empty())
+
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func test_convert_registered_variable_setter_converts_to_setter_block() -> void:
+	BlocksCatalog.setup()
+	var variable := VariableDefinition.new("score", TYPE_INT)
+	var definitions := BlocksCatalog.get_variable_block_definitions([variable])
+	var setter: BlockDefinition = null
+	for definition in definitions:
+		if str(definition.name) == "set_var_score":
+			setter = definition
+			break
+	assert_not_null(setter, "The set_var_score variable setter definition must exist.")
+
+	var body := "score = 1"
+	var context := {
+		"node_class": "Node2D",
+		"managed_variables": {"score": TYPE_INT},
+		"available_block_definitions": [setter],
+	}
+	var result: Converter.ConversionResult = Converter.convert(body, context)
+	assert_true(result.is_ok(), str(result.errors))
+	assert_eq(result.nodes.size(), 1, "A registered variable setter must convert to one block node.")
+	assert_eq(str(result.nodes[0].data.name), "set_var_score", "The setter block name must be resolved from the available block definitions.")
+	assert_eq(result.nodes[0].arguments.get("value"), 1, "The value argument must be bound to the setter block.")
+
+
+func test_convert_unavailable_variable_falls_back_to_raw_code() -> void:
+	var body := "score = 1"
+	var result: Converter.ConversionResult = Converter.convert(body, {})
+	assert_true(result.is_ok(), str(result.errors))
+	assert_eq(result.nodes.size(), 1, "An unmanaged variable assignment must not be silently dropped.")
+	assert_true(RawCode.is_raw_code_definition(result.nodes[0].data), "The unmanaged assignment must become a raw-code block.")
+	assert_eq(result.nodes[0].raw_code, "score = 1", "The raw block must preserve the exact source text.")
