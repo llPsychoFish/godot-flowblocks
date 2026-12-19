@@ -230,3 +230,103 @@ func test_unresolved_value_block_definition_cannot_produce_successful_conversion
 		{},
 	)
 	assert_null(failed_item_args, "A failed item argument conversion must propagate as null, not silently drop the argument.")
+
+
+func test_conversion_one_function_scope_only() -> void:
+	# The converter receives one function body only. All statements in the body
+	# are converted in order; the converter does not split into multiple scopes.
+	var body := (
+		"print(\"first\")\n"
+		+ "move_and_slide()\n"
+		+ "print(\"second\")\n"
+	)
+	var result: Converter.ConversionResult = Converter.convert(body, {"node_class": "CharacterBody2D"})
+	assert_true(result.is_ok(), str(result.errors))
+	assert_eq(result.nodes.size(), 3)
+	var names: Array = []
+	for node in result.nodes:
+		names.append(str(node.data.name))
+	assert_eq(names, ["print", "characterbody2d_move_and_slide", "print"])
+	assert_eq(result.nodes[0].arguments.get("text"), "first")
+	assert_eq(result.nodes[2].arguments.get("text"), "second")
+	assert_true(result.ast.root.children.size() == 3)
+
+
+func test_conversion_order_preserved_across_mixed_statements() -> void:
+	var body := (
+		"print(\"one\")\n"
+		+ "velocity.x = 200.0\n"
+		+ "if true:\n\tprint(\"two\")\n"
+		+ "move_and_slide()\n"
+		+ "print(\"three\")\n"
+	)
+	var result: Converter.ConversionResult = Converter.convert(body, {"node_class": "CharacterBody2D"})
+	assert_true(result.is_ok(), str(result.errors))
+	assert_eq(result.nodes.size(), 5)
+	var names: Array = []
+	for node in result.nodes:
+		names.append(str(node.data.name))
+	assert_eq(names, ["print", "raw_code", "if", "characterbody2d_move_and_slide", "print"])
+	assert_eq(result.nodes[0].arguments.get("text"), "one")
+	assert_eq(result.nodes[4].arguments.get("text"), "three")
+	assert_eq(result.nodes[2].children.size(), 1, "The if compound must keep its nested print child.")
+	assert_eq(str(result.nodes[2].children[0].data.name), "print")
+
+
+func test_conversion_serialization_round_trip_preserves_all_statement_types() -> void:
+	var body := (
+		"print(\"hello\")\n"
+		+ "move_and_slide()\n"
+		+ "velocity.x = 200.0\n"
+		+ "if is_on_floor():\n\tprint(\"inside\")\n"
+	)
+	var result: Converter.ConversionResult = Converter.convert(body, {"node_class": "CharacterBody2D"})
+	assert_true(result.is_ok(), str(result.errors))
+	assert_eq(result.nodes.size(), 4)
+
+	var ast_list := ASTList.new()
+	var expected_positions := [
+		Vector2(0, 0),
+		Vector2(100, 0),
+		Vector2(200, 0),
+		Vector2(300, 0),
+	]
+	for index in range(result.nodes.size()):
+		var ast := BlockAST.new()
+		ast.root = result.nodes[index]
+		ast_list.append(ast, expected_positions[index])
+
+	var block_script := BlockScriptSerialization.new("Node2D", [], [], "", 1)
+	block_script.update_from_ast_list(ast_list)
+	assert_eq(block_script.block_serialization_trees.size(), 4)
+
+	var path := "user://phase4d_serialization_regression_test.tres"
+	assert_eq(ResourceSaver.save(block_script, path), OK)
+	var loaded: BlockScriptSerialization = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as BlockScriptSerialization
+	assert_not_null(loaded)
+	assert_eq(loaded.block_serialization_trees.size(), 4)
+
+	# print block
+	assert_eq(str(loaded.block_serialization_trees[0].root.name), "print")
+	assert_eq(loaded.block_serialization_trees[0].canvas_position, expected_positions[0])
+	assert_eq(loaded.block_serialization_trees[0].root.arguments.get("text"), "hello")
+
+	# move_and_slide block
+	assert_eq(str(loaded.block_serialization_trees[1].root.name), "characterbody2d_move_and_slide")
+	assert_eq(loaded.block_serialization_trees[1].canvas_position, expected_positions[1])
+
+	# raw block
+	assert_eq(str(loaded.block_serialization_trees[2].root.name), "raw_code")
+	assert_eq(loaded.block_serialization_trees[2].root.raw_code, "velocity.x = 200.0\n")
+	assert_eq(loaded.block_serialization_trees[2].canvas_position, expected_positions[2])
+
+	# compound if block with nested print child
+	assert_eq(str(loaded.block_serialization_trees[3].root.name), "if")
+	assert_eq(loaded.block_serialization_trees[3].canvas_position, expected_positions[3])
+	assert_eq(loaded.block_serialization_trees[3].root.children.size(), 1)
+	var child := loaded.block_serialization_trees[3].root.children[0]
+	assert_eq(str(child.name), "print")
+	assert_eq(child.arguments.get("text"), "inside")
+	assert_eq(str(loaded.block_serialization_trees[3].root.arguments.get("condition").name), "characterbody2d_is_on_floor")
+
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
