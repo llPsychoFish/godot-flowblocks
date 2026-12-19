@@ -10,6 +10,9 @@ const BlockSerialization = preload("res://addons/block_code/serialization/block_
 const BlockSerializationTree = preload("res://addons/block_code/serialization/block_serialization_tree.gd")
 const BlocksCatalog = preload("res://addons/block_code/code_generation/blocks_catalog.gd")
 const CategoryFactory = preload("res://addons/block_code/ui/picker/categories/category_factory.gd")
+const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
+const ManagedFunctionBaseline = preload("res://addons/block_code/script_coexistence/managed_function_baseline.gd")
+const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 const ValueBlockSerialization = preload("res://addons/block_code/serialization/value_block_serialization.gd")
 const VariableDefinition = preload("res://addons/block_code/code_generation/variable_definition.gd")
@@ -23,6 +26,8 @@ const SCENE_PER_TYPE = {
 
 @export var script_inherits: String
 @export var block_serialization_trees: Array[BlockSerializationTree]
+@export var preserved_regions: Array[PreservedCodeRegion] = []
+@export var managed_function_baselines: Array[ManagedFunctionBaseline] = []
 @export var variables: Array[VariableDefinition]:
 	set = _set_variables
 @export var generated_script: String
@@ -80,6 +85,14 @@ func instantiate_block(block_definition: BlockDefinition) -> Block:
 		push_error("Cannot construct block from null block definition.")
 		return null
 
+	if RawCode.is_raw_code_definition(block_definition):
+		var raw_scene: PackedScene = preload(
+			"res://addons/block_code/ui/blocks/raw_code_block/raw_code_block.tscn"
+		)
+		var raw_block: Block = raw_scene.instantiate()
+		raw_block.definition = block_definition
+		return raw_block
+
 	var scene := SCENE_PER_TYPE.get(block_definition.type)
 	if scene == null:
 		push_error("Cannot instantiate Block from type %s" % block_definition.type)
@@ -104,6 +117,9 @@ func instantiate_block_by_name(block_name: String) -> Block:
 
 
 func get_block_definition(block_name: String, arguments: Dictionary) -> BlockDefinition:
+	if RawCode.is_raw_code_name(block_name):
+		return RawCode.get_definition()
+
 	var split := block_name.split(":", true, 1)
 	var block_definition: BlockDefinition
 
@@ -293,6 +309,11 @@ func _tree_to_ast(tree: BlockSerializationTree) -> BlockAST:
 func _block_to_ast_node(node: BlockSerialization) -> BlockAST.ASTNode:
 	var ast_node := BlockAST.ASTNode.new()
 
+	if RawCode.is_raw_code_name(str(node.name)):
+		ast_node.data = RawCode.get_definition()
+		ast_node.raw_code = node.raw_code
+		return ast_node
+
 	for arg_name in node.arguments:
 		var argument = node.arguments[arg_name]
 		if argument is ValueBlockSerialization:
@@ -333,6 +354,11 @@ func update_from_ast_list(ast_list: ASTList):
 
 
 func _block_from_ast_node(ast_node: BlockAST.ASTNode) -> BlockSerialization:
+	if RawCode.is_raw_code_definition(ast_node.data):
+		var raw_block := BlockSerialization.new(RawCode.RAW_CODE_BLOCK_NAME)
+		raw_block.raw_code = ast_node.raw_code
+		return raw_block
+
 	var block := BlockSerialization.new(ast_node.data.name)
 
 	for arg_name in ast_node.arguments:

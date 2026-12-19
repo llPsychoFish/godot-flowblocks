@@ -1,0 +1,16 @@
+{
+  "mode": "interactive",
+  "granularity": "standard",
+  "parallelization": false,
+  "commit_docs": false,
+  "model_profile": "balanced",
+  "workflow": {
+    "research": true,
+    "plan_check": true,
+    "verifier": true,
+    "compact_content": true
+  },
+  "plan_review": {
+    "source_grounding": true
+  }
+}

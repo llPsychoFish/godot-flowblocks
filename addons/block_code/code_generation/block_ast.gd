@@ -2,6 +2,7 @@ extends RefCounted
 
 const BlockAST = preload("res://addons/block_code/code_generation/block_ast.gd")
 const OptionData = preload("res://addons/block_code/code_generation/option_data.gd")
+const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 
 var root: ASTNode
@@ -39,16 +40,24 @@ class ASTNode:
 	var data  #: BlockDefinition
 	var children: Array[ASTNode]
 	var arguments: Dictionary  # String, ASTValueNode
+	var raw_code: String = ""
 
 	func _init():
 		children = []
 		arguments = {}
 
 	func _get_code_block() -> String:
+		if RawCode.is_raw_code_definition(data):
+			return raw_code
 		var code_block: String = BlockAST.format_code_template(data.code_template, arguments)
 		return IDHandler.make_unique(code_block)
 
 	func get_code(depth: int) -> String:
+		if RawCode.is_raw_code_definition(data):
+			if raw_code.is_empty():
+				return ""
+			return RawCode.indent_source(raw_code, depth) + "\n"
+
 		var code: String = ""
 
 		# append code block
@@ -89,7 +98,12 @@ func _to_string():
 
 
 func to_string_recursive(node: ASTNode, depth: int) -> String:
-	var string: String = "%s %s\n" % ["-".repeat(depth), node.data.display_template]
+	var label: String = ""
+	if node.data != null:
+		label = str(node.data.display_template)
+	if RawCode.is_raw_code_definition(node.data):
+		label = node.raw_code
+	var string: String = "%s %s\n" % ["-".repeat(depth), label]
 
 	for c in node.children:
 		string += to_string_recursive(c, depth + 1)

@@ -1,0 +1,43 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://addons/block_code/ui/blocks/raw_code_block/raw_code_block.gd" id="1_raw"]
+[ext_resource type="PackedScene" path="res://addons/block_code/ui/blocks/utilities/snap_point/snap_point.tscn" id="2_snap"]
+[ext_resource type="PackedScene" path="res://addons/block_code/ui/blocks/utilities/drag_drop_area/drag_drop_area.tscn" id="3_drag"]
+
+[node name="RawCodeBlock" type="MarginContainer" node_paths=PackedStringArray("bottom_snap")]
+size_flags_horizontal = 0
+focus_mode = 2
+mouse_filter = 2
+script = ExtResource("1_raw")
+bottom_snap = NodePath("VBox/SnapPoint")
+
+[node name="VBox" type="VBoxContainer" parent="."]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="Panel" type="PanelContainer" parent="VBox"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Margin" type="MarginContainer" parent="VBox/Panel"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 10
+theme_override_constants/margin_top = 6
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 6
+
+[node name="Label" type="Label" parent="VBox/Panel/Margin"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "GDScript code"
+
+[node name="SnapPoint" parent="VBox" instance=ExtResource("2_snap")]
+layout_mode = 2
+
+[node name="DragDropArea" parent="VBox/Panel" instance=ExtResource("3_drag")]
+layout_mode = 2
+mouse_default_cursor_shape = 2
+
+[connection signal="drag_started" from="VBox/Panel/DragDropArea" to="." method="_on_drag_drop_area_drag_started"]
