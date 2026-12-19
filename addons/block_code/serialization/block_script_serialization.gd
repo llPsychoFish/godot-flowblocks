@@ -11,6 +11,7 @@ const BlockSerializationTree = preload("res://addons/block_code/serialization/bl
 const BlocksCatalog = preload("res://addons/block_code/code_generation/blocks_catalog.gd")
 const CategoryFactory = preload("res://addons/block_code/ui/picker/categories/category_factory.gd")
 const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
+const ManagedFunctionBaseline = preload("res://addons/block_code/script_coexistence/managed_function_baseline.gd")
 const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 const ValueBlockSerialization = preload("res://addons/block_code/serialization/value_block_serialization.gd")
@@ -26,6 +27,7 @@ const SCENE_PER_TYPE = {
 @export var script_inherits: String
 @export var block_serialization_trees: Array[BlockSerializationTree]
 @export var preserved_regions: Array[PreservedCodeRegion] = []
+@export var managed_function_baselines: Array[ManagedFunctionBaseline] = []
 @export var variables: Array[VariableDefinition]:
 	set = _set_variables
 @export var generated_script: String
