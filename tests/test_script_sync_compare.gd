@@ -8,6 +8,8 @@ const ASTList = preload("res://addons/block_code/code_generation/ast_list.gd")
 const BlockAST = preload("res://addons/block_code/code_generation/block_ast.gd")
 const BlockDefinition = preload("res://addons/block_code/code_generation/block_definition.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
+const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
+const VariableDefinition = preload("res://addons/block_code/code_generation/variable_definition.gd")
 
 
 func _function_source(function_name: String, statements: Array) -> String:
@@ -429,14 +431,30 @@ func test_comparison_with_workspace_is_read_only() -> void:
 	block_script.managed_function_baselines = ScriptSyncChangeDetector.extract_baselines(
 		baseline_source, [], ["_flowblocks_on_ready"]
 	)
+	block_script.preserved_regions = [
+		PreservedCodeRegion.new("# kept comment\n", "extends", "", 0),
+	]
+	block_script.variables = [VariableDefinition.new("score", TYPE_INT)]
 
 	# Keep a target with no script; comparison must not attach one.
 	var target := Node2D.new()
 	var target_script_before = target.get_script()
 	var generated_path := block_script.generated_script_path
+	var generated_sentinel := "# existing generated file must stay byte identical\n"
+	assert_eq(FileAccess.file_exists(generated_path), false)
+	var sentinel_file := FileAccess.open(generated_path, FileAccess.WRITE)
+	assert_not_null(sentinel_file)
+	sentinel_file.store_string(generated_sentinel)
+	sentinel_file.close()
 	var generated_path_existed_before := FileAccess.file_exists(generated_path)
 	var saved_generated_script := block_script.generated_script
+	var saved_generated_script_body_hash := block_script.generated_script_body_hash
+	var saved_generated_base_script_path := block_script.generated_base_script_path
 	var saved_version := block_script.version
+	var saved_preserved_region := block_script.preserved_regions[0]
+	var saved_preserved_region_id := saved_preserved_region.get_instance_id()
+	var saved_variable := block_script.variables[0]
+	var saved_variable_id := saved_variable.get_instance_id()
 	var saved_trees := block_script.block_serialization_trees
 	var saved_tree_id := saved_trees[0].get_instance_id()
 	var saved_tree_root := saved_trees[0].root
@@ -470,8 +488,17 @@ func test_comparison_with_workspace_is_read_only() -> void:
 
 	# Saved script, baseline, workspace trees, target, and files stay untouched.
 	assert_eq(block_script.generated_script, saved_generated_script)
+	assert_eq(block_script.generated_script_body_hash, saved_generated_script_body_hash)
+	assert_eq(block_script.generated_base_script_path, saved_generated_base_script_path)
 	assert_eq(block_script.version, saved_version)
 	assert_eq(block_script.generated_script_path, generated_path)
+	assert_eq(block_script.preserved_regions.size(), 1)
+	assert_eq(block_script.preserved_regions[0].get_instance_id(), saved_preserved_region_id)
+	assert_eq(block_script.preserved_regions[0].source, "# kept comment\n")
+	assert_eq(block_script.variables.size(), 1)
+	assert_eq(block_script.variables[0].get_instance_id(), saved_variable_id)
+	assert_eq(block_script.variables[0].var_name, "score")
+	assert_eq(block_script.variables[0].var_type, TYPE_INT)
 	assert_eq(block_script.block_serialization_trees.size(), saved_trees_size)
 	assert_eq(
 		block_script.block_serialization_trees[0].get_instance_id(),
@@ -494,8 +521,66 @@ func test_comparison_with_workspace_is_read_only() -> void:
 		assert_eq(baseline.order, snapshot["order"])
 	assert_eq(target.get_script(), target_script_before)
 	assert_eq(FileAccess.file_exists(generated_path), generated_path_existed_before)
-	assert_false(FileAccess.file_exists(generated_path), "Comparison must not write the script file.")
+	assert_true(FileAccess.file_exists(generated_path), "The existing script file must remain.")
+	assert_eq(FileAccess.get_file_as_string(generated_path), generated_sentinel, "Comparison must not change the script file.")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(generated_path))
 	target.free()
+
+
+func test_repeated_comparison_is_deterministic() -> void:
+	var baseline_source := _script_source([
+		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("keep_me", ["print('base')"]),
+		_function_source("script_change", ["print('base')"]),
+		_function_source("both_same", ["print('base')"]),
+		_function_source("clash", ["print('base')"]),
+		_function_source("gone_both", ["print('base')"]),
+		_function_source("gone_script", ["print('base')"]),
+	])
+	var script_source := _script_source([
+		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("keep_me", ["print('base')"]),
+		_function_source("script_change", ["print('script')"]),
+		_function_source("both_same", ["print('same')"]),
+		_function_source("clash", ["print('script')"]),
+		_function_source("gone_script", ["print('base')"]),
+		_function_source("new_script", ["print('new')"]),
+	])
+	var visual_source := _script_source([
+		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("keep_me", ["print('base')"]),
+		_function_source("script_change", ["print('base')"]),
+		_function_source("both_same", ["print('same')"]),
+		_function_source("clash", ["print('visual')"]),
+		_function_source("gone_script", ["print('base')"]),
+		_function_source("new_visual", ["print('new')"]),
+	])
+	var method_names := [
+		"keep_me",
+		"script_change",
+		"both_same",
+		"clash",
+		"gone_both",
+		"gone_script",
+		"new_script",
+		"new_visual",
+	]
+	var block_script := _make_block_script_with_baselines(
+		baseline_source, method_names, ["_flowblocks_on_ready"]
+	)
+	var first := ScriptSyncCompare.compare(
+		script_source, visual_source, block_script, method_names, ["_flowblocks_on_ready"]
+	)
+	var second := ScriptSyncCompare.compare(
+		script_source, visual_source, block_script, method_names, ["_flowblocks_on_ready"]
+	)
+	assert_true(first["ok"])
+	assert_eq(first["function_order"], second["function_order"])
+	assert_eq(first["summary"], second["summary"])
+	assert_eq(first["diagnostics"], second["diagnostics"])
+	assert_eq(var_to_str(first["functions"]), var_to_str(second["functions"]))
+	assert_eq(var_to_str(first), var_to_str(second))
+	assert_true(first["function_order"].size() == 9)
 
 
 func test_visual_source_generation_error_returns_error_without_comparison() -> void:

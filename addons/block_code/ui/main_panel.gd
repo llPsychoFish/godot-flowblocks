@@ -15,6 +15,7 @@ const ScriptInheritancePlanner = preload("res://addons/block_code/script_coexist
 const ScriptCoexistenceApplier = preload("res://addons/block_code/script_coexistence/script_coexistence_applier.gd")
 const ScriptCoexistenceMigration = preload("res://addons/block_code/script_coexistence/script_coexistence_migration.gd")
 const GeneratedScriptIdentity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
+const ScriptSyncWorkflow = preload("res://addons/block_code/script_sync/script_sync_workflow.gd")
 
 @onready var _context := BlockEditorContext.get_default()
 
@@ -23,6 +24,7 @@ const GeneratedScriptIdentity = preload("res://addons/block_code/script_coexiste
 @onready var _drag_manager: DragManager = %DragManager
 @onready var _title_bar: TitleBar = %TitleBar
 @onready var _delete_node_button: Button = %DeleteNodeButton
+@onready var _sync_from_gdscript_button: Button = %SyncFromGDScriptButton
 @onready var _editor_inspector: EditorInspector = EditorInterface.get_inspector()
 @onready var _picker_split: HSplitContainer = %PickerSplit
 @onready var _collapse_button: Button = %CollapseButton
@@ -63,6 +65,7 @@ func _ready():
 		_delete_node_button.icon = _icon_delete
 	if not _collapse_button.icon:
 		_collapse_button.icon = _icon_collapse
+	_on_context_changed()
 
 
 func _on_undo_redo_version_changed():
@@ -73,6 +76,70 @@ func _on_show_script_button_pressed():
 	var script: String = _block_canvas.generate_script_from_current_window()
 
 	script_window_requested.emit(script)
+
+
+func _on_sync_from_gdscript_button_pressed():
+	if not _is_sync_entry_available():
+		return
+	var scene_node = EditorInterface.get_edited_scene_root()
+	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
+	var result: Dictionary = ScriptSyncWorkflow.prepare_sync(
+		_context.block_code_node, scene_path
+	)
+	_show_sync_result(result)
+
+
+func _show_sync_result(result: Dictionary) -> void:
+	var dialog := AcceptDialog.new()
+	dialog.title = "Sync from GDScript"
+	dialog.dialog_text = _sync_result_message(result)
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	EditorInterface.popup_dialog_centered(dialog)
+
+
+func _sync_result_message(result: Dictionary) -> String:
+	if not bool(result.get("ok", false)):
+		var messages: Array[String] = []
+		for error in result.get("errors", []):
+			if error is Dictionary:
+				messages.append(str(error.get("message", "")))
+			else:
+				messages.append(str(error))
+		if messages.is_empty():
+			messages.append(str(result.get("error_text", "Could not prepare synchronization.")))
+		return "\n".join(messages)
+
+	var comparison: Dictionary = result.get("comparison", {})
+	var summary: Dictionary = comparison.get("summary", {})
+	var lines: Array[String] = []
+	match str(result.get("status", "")):
+		ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT:
+			lines.append("Saved GDScript changes were found. Import is not applied by this action yet.")
+		ScriptSyncWorkflow.STATUS_REQUIRES_REVIEW:
+			lines.append("The saved GDScript and the blocks contain conflicting changes. Review is required before import.")
+		ScriptSyncWorkflow.STATUS_VISUAL_ONLY_CHANGES:
+			lines.append("Only block changes were found. No saved GDScript changes need import.")
+		ScriptSyncWorkflow.STATUS_ALREADY_ALIGNED:
+			lines.append("Both sides are already aligned. No import is needed.")
+		ScriptSyncWorkflow.STATUS_NO_MANAGED_FUNCTIONS:
+			lines.append("No managed FlowBlocks functions were found.")
+		_:
+			lines.append("No changes were found.")
+	lines.append(
+		"Managed functions: %d | Script changes: %d | Block changes: %d | Conflicts: %d"
+		% [
+			int(summary.get("total_functions", 0)),
+			int(summary.get("script_only_changed_count", 0))
+			+ int(summary.get("script_only_added_count", 0))
+			+ int(summary.get("script_only_removed_count", 0)),
+			int(summary.get("visual_only_changed_count", 0))
+			+ int(summary.get("visual_only_added_count", 0))
+			+ int(summary.get("visual_only_removed_count", 0)),
+			int(summary.get("conflict_count", 0)),
+		]
+	)
+	return "\n".join(lines)
 
 
 func _on_delete_node_button_pressed():
@@ -136,8 +203,20 @@ func switch_block_code_node(block_code_node: BlockCode):
 
 func _on_context_changed():
 	_delete_node_button.disabled = _context.block_code_node == null
+	_update_sync_button_state()
 	if _context.block_code_node != null:
 		_try_migration()
+
+
+func _update_sync_button_state() -> void:
+	if _sync_from_gdscript_button != null:
+		_sync_from_gdscript_button.disabled = not _is_sync_entry_available()
+
+
+func _is_sync_entry_available() -> bool:
+	if _context.block_code_node == null:
+		return false
+	return BlockCodePlugin.is_block_code_editable(_context.block_code_node)
 
 
 func save_script():
