@@ -11,6 +11,11 @@ extends RefCounted
 ## Selected functions remain in B. Their bodies are not extracted, and
 ## existing super dispatch is not changed. Reports keep ownership established
 ## separate from lifecycle extraction completed.
+##
+## Path safety uses Godot's path-based filesystem API. Checks reject existing
+## symlinks and are repeated around writes, but they cannot be made atomic with
+## open or rename. A hostile process that changes a path component during the
+## transaction can still redirect file operations. See adopted_base_store.gd.
 
 const Identity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
 const Planner = preload("res://addons/block_code/script_coexistence/script_inheritance_planner.gd")
@@ -457,8 +462,9 @@ static func prepare(
 
 ## Establishes ownership: copies B exactly, writes G, validates, attaches G,
 ## and records provenance/baselines. Re-runs prepare immediately before writing.
-## Rolls back all transaction-owned files, temp files, created directories, and
-## in-memory changes on failure.
+## Verifies the written adopted base and generated script hashes and contents
+## again before reporting success. Rolls back all transaction-owned files, temp
+## files, created directories, and in-memory changes on failure.
 static func commit(
 	block_code_node,
 	selection_report = null,

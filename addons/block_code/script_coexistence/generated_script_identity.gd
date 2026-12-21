@@ -404,6 +404,12 @@ static func is_managed_path(path: String, managed_root: String = GENERATED_ROOT)
 ## symbolic link in the managed-root path or its descendants, and resolves to
 ## an actual path inside the actual managed root. Fails safely when the
 ## platform cannot perform symbolic-link checks.
+##
+## This is a path-based snapshot, not an atomic lock. Godot 4.4 has no
+## handle-relative open or rename operation, so a concurrent process can still
+## change a path component after this check returns. Writers must revalidate at
+## the point of use and must not claim complete protection against hostile
+## concurrent filesystem changes.
 static func validate_managed_destination(
 	path: String, managed_root: String = GENERATED_ROOT
 ) -> Dictionary:

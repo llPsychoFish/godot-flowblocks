@@ -6,6 +6,15 @@ extends RefCounted
 ## byte-identical even though validation uses decoded UTF-8 text. The store
 ## never overwrites an existing file and cleans up its own temporary files and
 ## newly created empty directories on failure.
+##
+## Safety limit: Godot's filesystem API is path-based. The store checks paths
+## for symbolic links, and it revalidates them before creating the temporary
+## file and immediately before the rename. Godot 4.4 has no handle-relative
+## open or rename operation and no no-follow open mode. A different process
+## that swaps a directory component between a validation and the following
+## open, read, rename, cleanup, or metadata call can still redirect that call.
+## These checks do not guarantee atomic protection against hostile concurrent
+## filesystem changes.
 
 const Identity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
 
@@ -366,6 +375,14 @@ static func write_new_bytes(
 	var temp_path := _next_temp_path(target_path)
 	var temp_absolute := ProjectSettings.globalize_path(temp_path)
 	var target_absolute := ProjectSettings.globalize_path(target_path)
+	var temp_safety := Identity.validate_managed_destination(temp_path, managed_root)
+	if not bool(temp_safety.get("ok", false)):
+		_cleanup_empty_directories(result.created_directories)
+		return _fail(
+			result,
+			str(temp_safety.get("error_code", ERROR_PATH_RESOLUTION_FAILED)),
+			str(temp_safety.get("error", "Temporary file path failed safety checks."))
+		)
 	var file := FileAccess.open(temp_path, FileAccess.WRITE)
 	if file == null:
 		_cleanup_empty_directories(result.created_directories)
@@ -397,6 +414,26 @@ static func write_new_bytes(
 			result,
 			ERROR_VERIFY_FAILED,
 			"Temporary file verification failed: %s" % temp_path
+		)
+	# Revalidate both pathnames immediately before the rename. This narrows the
+	# race window, but it is still not atomic with the rename operation.
+	var rename_target_safety := Identity.validate_managed_destination(target_path, managed_root)
+	if not bool(rename_target_safety.get("ok", false)):
+		_remove_file_if_exists(temp_path)
+		_cleanup_empty_directories(result.created_directories)
+		return _fail(
+			result,
+			str(rename_target_safety.get("error_code", ERROR_PATH_RESOLUTION_FAILED)),
+			str(rename_target_safety.get("error", "Target path failed safety checks before rename."))
+		)
+	var rename_temp_safety := Identity.validate_managed_destination(temp_path, managed_root)
+	if not bool(rename_temp_safety.get("ok", false)):
+		_remove_file_if_exists(temp_path)
+		_cleanup_empty_directories(result.created_directories)
+		return _fail(
+			result,
+			str(rename_temp_safety.get("error_code", ERROR_PATH_RESOLUTION_FAILED)),
+			str(rename_temp_safety.get("error", "Temporary path failed safety checks before rename."))
 		)
 	var rename_error := _rename_path(temp_absolute, target_absolute, rename_override)
 	if rename_error != OK:

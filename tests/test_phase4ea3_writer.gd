@@ -757,6 +757,60 @@ func test_commit_rechecks_original_after_adopted_base_write() -> void:
 	_cleanup_scene(setup)
 
 
+func test_final_verification_rejects_tampered_adopted_base() -> void:
+	var setup := _setup()
+	var target: Node2D = setup["target"]
+	var block_code = setup["block_code"]
+	var block_script = setup["block_script"]
+	var preflight := _fresh_preflight(block_code)
+	var report := _confirmed_report(preflight)
+	var hook := func(stage: String, context):
+		if stage == Writer.STAGE_AFTER_METADATA:
+			_write_bytes(str(context["adopted_base_path"]), "tampered base\n".to_utf8_buffer())
+		return {"ok": true}
+	var result: Dictionary = Writer.commit(
+		block_code,
+		report,
+		SCENE_PATH,
+		_options(preflight, {"failure_hook": hook})
+	)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Writer.ERROR_FINAL_VERIFICATION_FAILED)
+	assert_eq(result["failed_stage"], Writer.STAGE_AFTER_METADATA)
+	assert_false(result["ownership_established"])
+	assert_eq(target.get_script(), setup["original_script"])
+	assert_null(block_script.adoption_provenance)
+	assert_eq(str(block_script.generated_script_path), "")
+	_cleanup_scene(setup)
+
+
+func test_final_verification_rejects_tampered_generated_script() -> void:
+	var setup := _setup()
+	var target: Node2D = setup["target"]
+	var block_code = setup["block_code"]
+	var block_script = setup["block_script"]
+	var preflight := _fresh_preflight(block_code)
+	var report := _confirmed_report(preflight)
+	var hook := func(stage: String, context):
+		if stage == Writer.STAGE_AFTER_METADATA:
+			_write_bytes(str(context["generated_path"]), "tampered generated\n".to_utf8_buffer())
+		return {"ok": true}
+	var result: Dictionary = Writer.commit(
+		block_code,
+		report,
+		SCENE_PATH,
+		_options(preflight, {"failure_hook": hook})
+	)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Writer.ERROR_FINAL_VERIFICATION_FAILED)
+	assert_eq(result["failed_stage"], Writer.STAGE_AFTER_METADATA)
+	assert_false(result["ownership_established"])
+	assert_eq(target.get_script(), setup["original_script"])
+	assert_null(block_script.adoption_provenance)
+	assert_eq(str(block_script.generated_script_path), "")
+	_cleanup_scene(setup)
+
+
 func test_commit_preserves_exact_bytes_for_bom_crlf_non_ascii_and_no_final_newline() -> void:
 	var source_without_bom := (
 		"extends Node2D\r\n"
