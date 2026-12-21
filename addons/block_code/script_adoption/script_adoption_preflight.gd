@@ -237,12 +237,34 @@ static func analyze(
 	_apply_script_blockers_to_functions(parsed_content["functions"], result["blockers"])
 
 	var references: Array = []
-	if bool(options.get("scan_references", true)) and developer_path.begins_with("res://"):
+	var reference_scan_performed := bool(options.get("scan_references", true)) and developer_path.begins_with("res://")
+	if reference_scan_performed:
 		references = _scan_project_references(
 			developer_path,
 			str(plan.get("scene_path", ""))
 		)
 	result["references"] = references
+	var reference_limitations: Array = []
+	if reference_scan_performed:
+		reference_limitations.append("Reference scan covers project text files under res:// up to 1 MB.")
+	else:
+		reference_limitations.append("Reference scan was not performed because the script is not under res:// or scanning is disabled.")
+	reference_limitations.append(
+		"UID-only references (uid://) are not detected. Check them before copying or rewriting scripts."
+	)
+	result["reference_scan"] = {
+		"performed": reference_scan_performed,
+		"complete": false,
+		"scope": "res://" if reference_scan_performed else "",
+		"reference_count": references.size(),
+		"limitations": reference_limitations.duplicate(),
+	}
+	_add_item(
+		result["warnings"],
+		"reference_scan_limitations",
+		"External reference scan is not exhaustive: %s" % " ".join(reference_limitations),
+		"warning"
+	)
 	var external_references: Array = []
 	for reference in references:
 		if not bool(reference.get("is_current_scene", false)):
@@ -329,6 +351,7 @@ static func _base_result() -> Dictionary:
 		"declarations": [],
 		"script_features": [],
 		"references": [],
+		"reference_scan": {},
 		"lifecycle_dispatch": {},
 		"proposed_changes": _empty_proposed_changes(""),
 	}

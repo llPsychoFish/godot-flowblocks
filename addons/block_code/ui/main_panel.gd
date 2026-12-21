@@ -16,6 +16,8 @@ const ScriptCoexistenceApplier = preload("res://addons/block_code/script_coexist
 const ScriptCoexistenceMigration = preload("res://addons/block_code/script_coexistence/script_coexistence_migration.gd")
 const GeneratedScriptIdentity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
 const ScriptSyncWorkflow = preload("res://addons/block_code/script_sync/script_sync_workflow.gd")
+const ScriptAdoptionPreflight = preload("res://addons/block_code/script_adoption/script_adoption_preflight.gd")
+const ScriptAdoptionDialog = preload("res://addons/block_code/ui/script_adoption_dialog.gd")
 
 @onready var _context := BlockEditorContext.get_default()
 
@@ -25,6 +27,7 @@ const ScriptSyncWorkflow = preload("res://addons/block_code/script_sync/script_s
 @onready var _title_bar: TitleBar = %TitleBar
 @onready var _delete_node_button: Button = %DeleteNodeButton
 @onready var _sync_from_gdscript_button: Button = %SyncFromGDScriptButton
+@onready var _review_adoption_button: Button = %ReviewAdoptionButton
 @onready var _editor_inspector: EditorInspector = EditorInterface.get_inspector()
 @onready var _picker_split: HSplitContainer = %PickerSplit
 @onready var _collapse_button: Button = %CollapseButton
@@ -87,6 +90,26 @@ func _on_sync_from_gdscript_button_pressed():
 		_context.block_code_node, scene_path
 	)
 	_show_sync_result(result)
+
+
+func _on_review_adoption_button_pressed():
+	if not _is_adoption_entry_available():
+		return
+	var scene_node = EditorInterface.get_edited_scene_root()
+	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
+	var result: Dictionary = ScriptAdoptionPreflight.analyze(
+		_context.block_code_node, scene_path
+	)
+	_show_adoption_report(result)
+
+
+func _show_adoption_report(preflight_result: Dictionary) -> AcceptDialog:
+	var dialog = ScriptAdoptionDialog.new()
+	dialog.setup(preflight_result)
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	EditorInterface.popup_dialog_centered(dialog)
+	return dialog
 
 
 func _show_sync_result(result: Dictionary) -> void:
@@ -204,6 +227,7 @@ func switch_block_code_node(block_code_node: BlockCode):
 func _on_context_changed():
 	_delete_node_button.disabled = _context.block_code_node == null
 	_update_sync_button_state()
+	_update_adoption_button_state()
 	if _context.block_code_node != null:
 		_try_migration()
 
@@ -214,6 +238,17 @@ func _update_sync_button_state() -> void:
 
 
 func _is_sync_entry_available() -> bool:
+	if _context.block_code_node == null:
+		return false
+	return BlockCodePlugin.is_block_code_editable(_context.block_code_node)
+
+
+func _update_adoption_button_state() -> void:
+	if _review_adoption_button != null:
+		_review_adoption_button.disabled = not _is_adoption_entry_available()
+
+
+func _is_adoption_entry_available() -> bool:
 	if _context.block_code_node == null:
 		return false
 	return BlockCodePlugin.is_block_code_editable(_context.block_code_node)
