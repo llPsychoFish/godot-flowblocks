@@ -7,7 +7,7 @@
 <p align="center">
   <strong>Visual programming for Godot.</strong><br>
   Build game logic with connected blocks, keep using GDScript, and combine both
-  workflows as coexistence development lands.
+  workflows on the same node.
 </p>
 
 <p align="center">
@@ -35,16 +35,17 @@ and [License](#license).
 
 | Workflow | Status | What it means |
 |---|---|---|
-| **Visual-only** | Implemented | Build behavior with blocks. FlowBlocks generates GDScript and applies it to the target node at runtime. |
+| **Visual-only** | Implemented | Build behavior with blocks. FlowBlocks writes a generated GDScript under `res://generated/flowblocks/` when you save the scene and applies it to the target node. |
 | **Code-only** | Implemented | Write ordinary handwritten GDScript and ignore the block editor. Nodes without a `BlockCode` script are not changed. |
-| **Hybrid** | In development | Combine visual blocks with handwritten GDScript on the same node. Safe coexistence, generated files, and transactional save/apply are planned in Milestone 3. |
+| **Hybrid** | Implemented for saved scenes | Combine visual blocks with handwritten GDScript on the same node. FlowBlocks keeps the handwritten script and uses a generated script beside it instead of replacing it. Legacy version-0 scenes keep the old runtime behavior. |
 
 ### Visual-only
 
-Add a block script to a node, drag blocks from the picker, and run the scene.
-Block scripts are saved in the scene. FlowBlocks generates GDScript and applies
-it to the parent node when the scene runs. This workflow is demonstrated by
-the included Pong and spawner examples.
+Add a block script to a node, drag blocks from the picker, and save the scene.
+Block data is saved in the scene, and FlowBlocks writes generated GDScript under
+`res://generated/flowblocks/`. When the scene runs, `BlockCode` attaches the
+generated script if the node does not already use it. This workflow is
+demonstrated by the included Pong and spawner examples.
 
 ### Code-only
 
@@ -52,18 +53,42 @@ FlowBlocks does not require you to use blocks. You can continue writing normal
 GDScript by hand. The plugin only acts on nodes that have a `BlockCode` script
 attached.
 
-### Hybrid (in development)
+### Hybrid
 
-The long-term goal is to let handwritten GDScript and visual blocks work
-together safely: generated files under `res://generated/flowblocks/`, visual
-logic on top of handwritten scripts, confirmation before replacing manually
-edited generated files, and rollback on failure.
+For current (version-1) block scripts in saved scenes, FlowBlocks keeps the
+handwritten script and uses a generated script under
+`res://generated/flowblocks/`:
 
-**Current limitation:** hybrid coexistence is not complete yet. Today, adding
-a block script to a parent node that already has a script replaces that script
-on the parent at runtime. Do not depend on handwritten and visual logic sharing
-one node until Milestone 3 is finished. See
-[`docs/MILESTONE_3_IMPLEMENTATION_PLAN.md`](https://github.com/llPsychoFish/godot-flowblocks/blob/dev/docs/MILESTONE_3_IMPLEMENTATION_PLAN.md).
+- If the parent node has a handwritten script, the generated script extends it
+  and is attached to the node when you save the scene. The handwritten file and
+  exported properties stay intact.
+- If the handwritten script already extends a FlowBlocks generated script, that
+  handwritten script stays on top and the generated script below it is updated.
+  FlowBlocks does not wrap the chain a second time.
+- Generated hooks are `_flowblocks_on_ready()`, `_flowblocks_on_process(delta)`,
+  `_flowblocks_on_physics_process(delta)`, and
+  `_flowblocks_on_<signal_name>(...)`. Signal connections happen in `_ready()`
+  before `_flowblocks_on_ready()`.
+- Editor saves are transactional with UndoRedo. Validation and collision checks
+  run before writing or attaching. A failed save leaves the previous generated
+  file, working script, properties, and metadata unchanged.
+- Generated files are machine-owned. Manually edited generated files require
+  confirmation before replacement and keep a backup. Non-generated files are
+  never overwritten.
+- At runtime, `BlockCode` applies the existing generated script, or a valid
+  inline snapshot when the generated file is missing. Runtime apply does not
+  write generated files.
+
+**Legacy behavior:** version-0 block scripts without an external generated file
+keep the old inline runtime path. At runtime that legacy path builds GDScript
+in memory and replaces the parent node's script. Loading a legacy scene does not
+write generated files. Saving a legacy block in the editor attempts migration
+to the generated-file format and refuses unsaved scenes or ambiguous
+generated-looking parent scripts.
+
+**Limits:** raw overrides of `_ready()`, `_process()`, `_physics_process()`, or
+`_init()` in a handwritten script without calling `super()` bypass generated
+setup, signal connections, or hooks.
 
 ## Features
 
@@ -121,7 +146,8 @@ All features below are present in the current code unless marked otherwise.
 
 ### GDScript generation and extensibility
 
-- Block scripts generate GDScript and are saved inside the scene.
+- Block scripts save block data inside the scene and write generated GDScript
+  files under `res://generated/flowblocks/` for current version-1 scripts.
 - Generated code can be viewed in the editor before running the scene.
 - Blocks are defined as editable `BlockDefinition` resources under
   `addons/block_code/blocks/`.
@@ -134,9 +160,13 @@ All features below are present in the current code unless marked otherwise.
 
 ### Current limitations
 
-- Hybrid visual plus handwritten coexistence is not implemented yet.
-- Generated scripts are currently applied in memory at runtime. External
-  generated `.gd` files are planned in Milestone 3.
+- Hybrid coexistence requires a saved scene and a version-1 block script.
+  Version-0 scenes keep the legacy inline runtime path until migrated by saving
+  an edited block script in the editor.
+- Raw overrides of `_ready()`, `_process()`, `_physics_process()`, or `_init()`
+  without `super()` bypass generated setup and hooks.
+- Generated files are machine-owned and manual edits require confirmation before
+  replacement.
 - The block language and scene data format are experimental. Back up projects
   before upgrading the plugin.
 - Some custom-node blocks are defined in GDScript rather than `.tres` resources.
@@ -186,15 +216,17 @@ Install it from this repository.
 4. Drag blocks from the picker onto the canvas and snap them together.
 5. Select another node to edit its block script, or use the generated script
    preview to inspect the result.
-6. Save the scene and run it. The `BlockCode` node applies the generated
-   script to its parent when the scene starts.
+6. Save the scene and run it. FlowBlocks writes the generated script under
+   `res://generated/flowblocks/` when you save. At runtime, the `BlockCode`
+   node attaches that script if the parent node does not already use it.
 
 For detailed usage instructions, see
 [`docs/USAGE.md`](https://github.com/llPsychoFish/godot-flowblocks/blob/dev/docs/USAGE.md).
 
-> **Warning:** do not attach a `BlockCode` script to a node with an existing
-> handwritten script yet. FlowBlocks currently replaces the parent script at
-> runtime. Hybrid coexistence is in development.
+> **Note:** For current block scripts in saved scenes, FlowBlocks keeps an
+> existing handwritten script and attaches a generated script that extends it.
+> Legacy version-0 scenes still replace the parent script at runtime until they
+> are migrated.
 
 ## Compatibility
 
@@ -216,10 +248,10 @@ FlowBlocks is in active early development. The format and APIs may change.
   [`docs/MILESTONE_2_DECISIONS.md`](https://github.com/llPsychoFish/godot-flowblocks/blob/dev/docs/MILESTONE_2_DECISIONS.md)
   and
   [`TECHNICAL_AUDIT_REPORT.md`](https://github.com/llPsychoFish/godot-flowblocks/blob/dev/TECHNICAL_AUDIT_REPORT.md).
-- **In progress:** Milestone 3, script coexistence. Phase 3A covers generated
-  script identity and file ownership. Later phases cover inheritance
-  integration, lifecycle and signal handling, validation, transactional
-  save/apply, and exported-game checks.
+- **In progress:** Milestone 3, script coexistence. Generated script identity,
+  file ownership, inheritance planning, lifecycle and signal hooks, validation,
+  transactional editor save/apply, runtime apply, and legacy migration on save
+  are implemented. Exported-game checks remain in progress.
 - **Planned:** safe hybrid workflows, external generated script files, and
   release verification on Godot 4.6 Windows.
 

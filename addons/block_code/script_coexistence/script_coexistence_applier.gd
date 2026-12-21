@@ -8,6 +8,7 @@ const CollisionChecker = preload("res://addons/block_code/script_coexistence/mem
 const Generator = preload("res://addons/block_code/code_generation/script_generator.gd")
 const GenerationContext = preload("res://addons/block_code/code_generation/script_generation_context.gd")
 const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
+const ManagedFunctionBaseline = preload("res://addons/block_code/script_coexistence/managed_function_baseline.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 
 
@@ -528,6 +529,28 @@ static func _snapshot_preserved_regions(regions) -> Array:
 	return result
 
 
+static func _snapshot_baselines(baselines) -> Array[ManagedFunctionBaseline]:
+	var result: Array[ManagedFunctionBaseline] = []
+	if baselines == null:
+		return result
+	for baseline in baselines:
+		if baseline == null:
+			continue
+		if baseline.has_method("duplicate_baseline"):
+			result.append(baseline.duplicate_baseline())
+		else:
+			result.append(baseline)
+	return result
+
+
+static func _snapshot_provenance(provenance):
+	if provenance == null:
+		return null
+	if provenance.has_method("duplicate_provenance"):
+		return provenance.duplicate_provenance()
+	return provenance
+
+
 static func _snapshot_serialization(block_script) -> Dictionary:
 	return {
 		"generated_script": str(block_script.generated_script),
@@ -537,6 +560,12 @@ static func _snapshot_serialization(block_script) -> Dictionary:
 		"block_serialization_trees": block_script.block_serialization_trees,
 		"preserved_regions": _snapshot_preserved_regions(block_script.get("preserved_regions")),
 		"version": int(block_script.get("version")),
+		"managed_function_baselines": _snapshot_baselines(
+			block_script.get("managed_function_baselines")
+		),
+		"adoption_provenance": _snapshot_provenance(
+			block_script.get("adoption_provenance")
+		),
 	}
 
 
@@ -559,6 +588,10 @@ static func _restore_serialization(block_script, serialization: Dictionary) -> v
 			block_script.preserved_regions.append(region)
 	if serialization.has("version"):
 		block_script.version = int(serialization["version"])
+	if serialization.has("managed_function_baselines") and block_script.get("managed_function_baselines") != null:
+		block_script.managed_function_baselines = serialization["managed_function_baselines"]
+	if serialization.has("adoption_provenance"):
+		block_script.set("adoption_provenance", serialization.get("adoption_provenance"))
 
 
 static func _script_kind(script) -> String:

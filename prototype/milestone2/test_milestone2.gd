@@ -25,6 +25,12 @@ func _make_script(code: String) -> GDScript:
 	return script
 
 
+func _write_temp_text(path: String, text: String) -> void:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(text)
+	file.close()
+
+
 func _script_has_signal(script: Script, signal_name: String) -> bool:
 	var current_script: Script = script
 	while current_script != null:
@@ -299,6 +305,12 @@ func _test_signals() -> void:
 
 func _test_validation() -> void:
 	print("\n--- 3. Generated code validation ---")
+	# Keep cyclic fixtures outside res://. Godot 4.4 crashes on project import
+	# when cyclic extends scripts are present in the scanned project tree.
+	var cycle_a_path := "user://milestone2_cycle_a.gd"
+	var cycle_b_path := "user://milestone2_cycle_b.gd"
+	_write_temp_text(cycle_a_path, "extends \"%s\"\n" % cycle_b_path)
+	_write_temp_text(cycle_b_path, "extends \"%s\"\n" % cycle_a_path)
 	# Valid in-memory script.
 	var valid := GDScript.new()
 	valid.set_source_code("extends Node\nvar x: int = 1\nfunc get_x() -> int:\n\treturn x\n")
@@ -330,7 +342,7 @@ func _test_validation() -> void:
 		"unknown identifier": "extends Node\nfunc _ready():\n\tunknown_identifier = 3\n",
 		"unknown method": "extends Node\nfunc _ready():\n\tno_such_method()\n",
 		"missing extends target": "extends \"res://prototype/milestone2/fixtures/does_not_exist.gd\"\n",
-		"cyclic extends": "extends \"res://prototype/milestone2/fixtures/cycle_a.gd\"\n",
+		"cyclic extends": "extends \"%s\"\n" % cycle_a_path,
 		"invalid static type": "extends Node\nvar value: int = \"string\"\n",
 		"direct missing signal": "extends CharacterBody2D\nfunc _init():\n\tbody_entered.connect(_on_body)\nfunc _on_body(_b):\n\tpass\n",
 	}
@@ -341,6 +353,8 @@ func _test_validation() -> void:
 		_check("reload catches %s" % label,
 			err != OK and not script.can_instantiate(),
 			"err=%s can_instantiate=%s" % [error_string(err), script.can_instantiate()])
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(cycle_a_path))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(cycle_b_path))
 
 	# Cases reload does not catch.
 	var string_missing := _make_script(

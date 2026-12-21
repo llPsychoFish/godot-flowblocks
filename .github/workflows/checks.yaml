@@ -35,6 +35,7 @@ jobs:
         godot-version:
           - 4.3.0
           - 4.4.0-dev7
+          - 4.4.0
     runs-on: ubuntu-latest
     steps:
     - name: Checkout
@@ -46,7 +47,10 @@ jobs:
         use-dotnet: false
     - name: Initialize Godot
       run: |
+        set -euo pipefail
+        rm -rf .godot
         godot --path . --headless --import
+        test -f .godot/global_script_class_cache.cfg
     - name: Run tests
       run: |
         godot --path . --headless -s addons/gut/gut_cmdln.gd -gexit
