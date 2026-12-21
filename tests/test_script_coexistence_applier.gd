@@ -13,6 +13,8 @@ const BlockSerializationTree = preload("res://addons/block_code/serialization/bl
 const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
 const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
+const AdoptionProvenanceScript = preload("res://addons/block_code/script_adoption/adoption_provenance.gd")
+const ManagedFunctionBaselineScript = preload("res://addons/block_code/script_coexistence/managed_function_baseline.gd")
 const TEST_ROOT := "user://m3c_applier_tests/"
 
 var _temp_root := TEST_ROOT
@@ -124,6 +126,43 @@ func _add_block_code(target: Node, block_script) -> BlockCode:
 	block_code.block_script = block_script
 	target.add_child(block_code)
 	return block_code
+
+
+func test_serialization_snapshot_restores_baselines_and_provenance() -> void:
+	var block_script = _block_script(1)
+	var baseline = ManagedFunctionBaselineScript.new(
+		"_flowblocks_on_ready",
+		"hook:_flowblocks_on_ready",
+		"func _flowblocks_on_ready() -> void:\n\tpass\n",
+		"baseline_hash",
+		0
+	)
+	block_script.managed_function_baselines.append(baseline)
+	var provenance = AdoptionProvenanceScript.new()
+	provenance.state = AdoptionProvenanceScript.STATE_OWNERSHIP_READY
+	provenance.original_script_path = "res://example/player.gd"
+	provenance.adopted_base_path = "res://generated/flowblocks/example/player/Player_hash_adopted_base.gd"
+	block_script.adoption_provenance = provenance
+	var snapshot: Dictionary = Applier._snapshot_serialization(block_script)
+	block_script.managed_function_baselines.clear()
+	block_script.adoption_provenance = null
+	Applier._restore_serialization(block_script, snapshot)
+	assert_eq(block_script.managed_function_baselines.size(), 1)
+	assert_eq(
+		str(block_script.managed_function_baselines[0].function_name),
+		"_flowblocks_on_ready"
+	)
+	assert_not_null(block_script.adoption_provenance)
+	assert_eq(
+		block_script.adoption_provenance.state,
+		AdoptionProvenanceScript.STATE_OWNERSHIP_READY
+	)
+	assert_eq(
+		block_script.adoption_provenance.original_script_path,
+		"res://example/player.gd"
+	)
+	assert_ne(block_script.adoption_provenance, provenance)
+	assert_true(block_script.has_adoption_provenance())
 
 
 func test_commit_editor_direct_writes_valid_file_and_applies() -> void:

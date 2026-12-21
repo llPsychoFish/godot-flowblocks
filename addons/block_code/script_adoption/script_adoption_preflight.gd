@@ -150,6 +150,7 @@ static func analyze(
 		"exists": true,
 		"readable": true,
 		"source_hash": Identity.compute_body_hash(source),
+		"source_sha256": str(source_info.get("bytes_sha256", "")),
 		"class_name": "",
 		"tool": false,
 		"extends": "",
@@ -507,7 +508,15 @@ static func _read_source(path: String) -> Dictionary:
 		return {"ok": false, "source": "", "error": "File cannot be opened."}
 	var source := file.get_as_text()
 	file.close()
-	return {"ok": true, "source": source, "error": ""}
+	if source.begins_with("\ufeff"):
+		source = source.substr(1)
+	var bytes := FileAccess.get_file_as_bytes(path)
+	return {
+		"ok": true,
+		"source": source,
+		"bytes_sha256": Identity.compute_bytes_sha256(bytes),
+		"error": "",
+	}
 
 
 static func _resource_path(script) -> String:

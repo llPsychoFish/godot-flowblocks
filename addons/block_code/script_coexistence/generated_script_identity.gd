@@ -6,6 +6,7 @@ const HASH_PREFIX := "# @flowblocks-body-sha256: "
 const HEADER_HASH_PREFIX := "# @flowblocks-header-sha256: "
 const FORMAT_VERSION := 1
 const GENERATED_ROOT := "res://generated/flowblocks/"
+const ADOPTED_BASE_SUFFIX := "_adopted_base.gd"
 const LEGACY_TRAILING_NEWLINE_COUNTS := [1, 2, 3]
 
 
@@ -227,7 +228,9 @@ static func is_modified(source: String) -> bool:
 	return is_header_modified(source) or is_body_modified(source)
 
 
-static func generated_path_for(scene_path: String, node_path) -> Dictionary:
+static func generated_path_for(
+	scene_path: String, node_path, managed_root: String = GENERATED_ROOT
+) -> Dictionary:
 	var result := {
 		"ok": false,
 		"path": "",
@@ -241,6 +244,13 @@ static func generated_path_for(scene_path: String, node_path) -> Dictionary:
 	scene = scene.simplify_path()
 	if not scene.begins_with("res://") or scene == "res://":
 		result.error = "Scene path must be a saved res:// path."
+		return result
+	var normalized_root := str(managed_root).strip_edges().simplify_path().trim_suffix("/")
+	if (
+		normalized_root.is_empty()
+		or not (normalized_root.begins_with("res://") or normalized_root.begins_with("user://"))
+	):
+		result.error = "Managed root must be a res:// or user:// path."
 		return result
 	var relative_scene := scene.trim_prefix("res://")
 	var scene_file_name := relative_scene.get_file()
@@ -263,16 +273,84 @@ static func generated_path_for(scene_path: String, node_path) -> Dictionary:
 	var node_slug := sanitize_node_path(raw_node_path)
 	var suffix := source_id.sha256_text().substr(0, 12)
 	node_slug = "%s_%s" % [node_slug, suffix]
-	var path_parts: Array[String] = [GENERATED_ROOT.trim_suffix("/")]
+	var path_parts: Array[String] = [normalized_root]
 	var scene_dir := relative_scene.get_base_dir()
 	if not scene_dir.is_empty() and scene_dir != ".":
 		path_parts.append(scene_dir)
 	path_parts.append(scene_base_name)
 	path_parts.append(node_slug + "_blocks.gd")
+	var result_path := "/".join(path_parts).simplify_path()
+	if not is_managed_path(result_path, normalized_root):
+		result.error = "Generated path is outside the managed root."
+		return result
 	result.ok = true
-	result.path = "/".join(path_parts)
+	result.path = result_path
 	result.source_id = source_id
 	return result
+
+
+static func adoption_paths_for(
+	scene_path: String,
+	node_path,
+	original_script_path: String = "",
+	managed_root: String = GENERATED_ROOT,
+) -> Dictionary:
+	var result := {
+		"ok": false,
+		"generated_path": "",
+		"adopted_base_path": "",
+		"source_id": "",
+		"managed_root": str(managed_root).strip_edges().simplify_path().trim_suffix("/"),
+		"error": "",
+		"error_code": "",
+	}
+	var generated := generated_path_for(scene_path, node_path, managed_root)
+	if not bool(generated.get("ok", false)):
+		result.error = str(generated.get("error", "Could not generate managed paths."))
+		return result
+	var generated_path := str(generated.get("path", "")).simplify_path()
+	var normalized_root := str(result.managed_root)
+	if not generated_path.ends_with("_blocks.gd"):
+		result.error = "Generated path does not use the expected _blocks.gd suffix."
+		return result
+	var adopted_base_path := (
+		generated_path.trim_suffix("_blocks.gd") + ADOPTED_BASE_SUFFIX
+	).simplify_path()
+	if adopted_base_path == generated_path:
+		result.error = "Adopted base path must be different from the generated path."
+		return result
+	if not is_managed_path(generated_path, normalized_root):
+		result.error = "Generated path is outside the managed root."
+		return result
+	if not is_managed_path(adopted_base_path, normalized_root):
+		result.error = "Adopted base path is outside the managed root."
+		return result
+	if _path_exists(generated_path) or _path_exists(adopted_base_path):
+		result.error_code = "path_collision"
+		result.error = "Adoption paths must not overwrite an existing file."
+		return result
+	var original_path := str(original_script_path).strip_edges().simplify_path()
+	if not original_path.is_empty():
+		if original_path == generated_path or original_path == adopted_base_path:
+			result.error = "Managed paths must not resolve to the original script."
+			return result
+		if is_managed_path(original_path, normalized_root):
+			result.error = "Original script must be outside the managed root."
+			return result
+	result.ok = true
+	result.generated_path = generated_path
+	result.adopted_base_path = adopted_base_path
+	result.source_id = str(generated.get("source_id", ""))
+	result.error = ""
+	return result
+
+
+static func compute_bytes_sha256(bytes: PackedByteArray) -> String:
+	var context := HashingContext.new()
+	context.start(HashingContext.HASH_SHA256)
+	if not bytes.is_empty():
+		context.update(bytes)
+	return context.finish().hex_encode()
 
 
 static func sanitize_node_path(node_path) -> String:
@@ -310,6 +388,13 @@ static func is_managed_path(path: String, managed_root: String = GENERATED_ROOT)
 	if normalized_path == normalized_root:
 		return false
 	return normalized_path.begins_with(normalized_root)
+
+
+static func _path_exists(path: String) -> bool:
+	return (
+		FileAccess.file_exists(path)
+		or DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(path))
+	)
 
 
 static func _is_sha256_hex(value: String) -> bool:

@@ -12,6 +12,7 @@ const BlocksCatalog = preload("res://addons/block_code/code_generation/blocks_ca
 const CategoryFactory = preload("res://addons/block_code/ui/picker/categories/category_factory.gd")
 const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
 const ManagedFunctionBaseline = preload("res://addons/block_code/script_coexistence/managed_function_baseline.gd")
+const AdoptionProvenance = preload("res://addons/block_code/script_adoption/adoption_provenance.gd")
 const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 const ValueBlockSerialization = preload("res://addons/block_code/serialization/value_block_serialization.gd")
@@ -28,6 +29,7 @@ const SCENE_PER_TYPE = {
 @export var block_serialization_trees: Array[BlockSerializationTree]
 @export var preserved_regions: Array[PreservedCodeRegion] = []
 @export var managed_function_baselines: Array[ManagedFunctionBaseline] = []
+@export var adoption_provenance: AdoptionProvenance = null
 @export var variables: Array[VariableDefinition]:
 	set = _set_variables
 @export var generated_script: String
@@ -57,6 +59,14 @@ func _init(
 
 func has_external_generated_script() -> bool:
 	return not generated_script_path.is_empty()
+
+
+func has_adoption_provenance() -> bool:
+	return adoption_provenance != null and not adoption_provenance.is_empty()
+
+
+func clear_adoption_provenance() -> void:
+	adoption_provenance = null
 
 
 func set_generated_metadata(path: String, body_hash: String, base_script_path: String) -> void:

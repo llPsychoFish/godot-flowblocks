@@ -247,8 +247,10 @@ func build_report() -> Dictionary:
 	var limitations: Array = _collect_limitations()
 	var script_info = _preflight.get("script", {})
 	var script_path := ""
+	var script_sha256 := ""
 	if script_info is Dictionary:
 		script_path = str(script_info.get("path", ""))
+		script_sha256 = str(script_info.get("source_sha256", ""))
 	var confirmation_allowed := can_confirm()
 	var report := {
 		"ok": bool(_preflight.get("ok", false)),
@@ -262,6 +264,7 @@ func build_report() -> Dictionary:
 		"preflight_status": str(_preflight.get("status", "")),
 		"preflight_message": str(_preflight.get("message", "")),
 		"original_script": script_path,
+		"source_sha256": script_sha256,
 		"selected_functions": selected_names,
 		"unselected_selectable_functions": unselected_names,
 		"eligible_functions": eligible_names,
