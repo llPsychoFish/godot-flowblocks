@@ -8,6 +8,10 @@ const FORMAT_VERSION := 1
 const GENERATED_ROOT := "res://generated/flowblocks/"
 const ADOPTED_BASE_SUFFIX := "_adopted_base.gd"
 const LEGACY_TRAILING_NEWLINE_COUNTS := [1, 2, 3]
+const ERROR_SYMLINK_NOT_ALLOWED := "symlink_not_allowed"
+const ERROR_PATH_RESOLUTION_FAILED := "path_resolution_failed"
+const ERROR_SYMLINK_CHECKS_UNSUPPORTED := "symlink_checks_unsupported"
+const ERROR_OUTSIDE_MANAGED_ROOT := "outside_managed_root"
 
 
 static func is_generated_source(source: String) -> bool:
@@ -325,6 +329,12 @@ static func adoption_paths_for(
 	if not is_managed_path(adopted_base_path, normalized_root):
 		result.error = "Adopted base path is outside the managed root."
 		return result
+	for managed_path in [generated_path, adopted_base_path]:
+		var safety := validate_managed_destination(str(managed_path), normalized_root)
+		if not bool(safety.get("ok", false)):
+			result.error_code = str(safety.get("error_code", ERROR_PATH_RESOLUTION_FAILED))
+			result.error = str(safety.get("error", "Managed path failed safety checks."))
+			return result
 	if _path_exists(generated_path) or _path_exists(adopted_base_path):
 		result.error_code = "path_collision"
 		result.error = "Adoption paths must not overwrite an existing file."
@@ -388,6 +398,219 @@ static func is_managed_path(path: String, managed_root: String = GENERATED_ROOT)
 	if normalized_path == normalized_root:
 		return false
 	return normalized_path.begins_with(normalized_root)
+
+
+## Checks that a managed destination is inside the managed root, contains no
+## symbolic link in the managed-root path or its descendants, and resolves to
+## an actual path inside the actual managed root. Fails safely when the
+## platform cannot perform symbolic-link checks.
+static func validate_managed_destination(
+	path: String, managed_root: String = GENERATED_ROOT
+) -> Dictionary:
+	var result := {
+		"ok": false,
+		"error_code": "",
+		"error": "",
+		"path": str(path).strip_edges().simplify_path(),
+		"managed_root": str(managed_root).strip_edges().simplify_path().trim_suffix("/"),
+		"resolved_path": "",
+		"resolved_managed_root": "",
+	}
+	if result.path.is_empty() or result.managed_root.is_empty():
+		return _path_safety_error(
+			result, ERROR_PATH_RESOLUTION_FAILED, "Managed path and managed root are required."
+		)
+	if not is_managed_path(result.path, result.managed_root):
+		return _path_safety_error(
+			result,
+			ERROR_OUTSIDE_MANAGED_ROOT,
+			"Path is outside the managed root: %s" % result.path
+		)
+	if not are_symlink_checks_supported():
+		return _path_safety_error(
+			result,
+			ERROR_SYMLINK_CHECKS_UNSUPPORTED,
+			"Symbolic link checks are not supported on this platform: %s" % OS.get_name()
+		)
+	var destination_parts := _scheme_parts(str(result.path))
+	var root_parts := _scheme_parts(str(result.managed_root))
+	if (
+		destination_parts.is_empty()
+		or root_parts.is_empty()
+		or str(destination_parts.get("scheme", "")) != str(root_parts.get("scheme", ""))
+	):
+		return _path_safety_error(
+			result,
+			ERROR_PATH_RESOLUTION_FAILED,
+			"Managed path and managed root must use the same res:// or user:// base: %s" % result.path
+		)
+	var base_abs := ProjectSettings.globalize_path(
+		str(destination_parts["scheme"]) + "://"
+	).simplify_path().trim_suffix("/")
+	if base_abs.is_empty():
+		return _path_safety_error(
+			result, ERROR_PATH_RESOLUTION_FAILED, "Could not resolve the resource base directory."
+		)
+	# Open the real filesystem base directory. This stays a native directory
+	# handle instead of a packed res:// handle whose is_link() always returns false.
+	var dir_access := DirAccess.open(base_abs)
+	if dir_access == null:
+		return _path_safety_error(
+			result, ERROR_PATH_RESOLUTION_FAILED, "Could not open the base directory for path checks: %s" % base_abs
+		)
+	var root_segments := _path_segments(str(root_parts["relative"]))
+	var destination_segments := _path_segments(str(destination_parts["relative"]))
+	var symlink_scan := _find_symlink_component(dir_access, base_abs, destination_segments)
+	if not bool(symlink_scan.get("ok", false)):
+		return _path_safety_error(
+			result,
+			str(symlink_scan.get("error_code", ERROR_SYMLINK_NOT_ALLOWED)),
+			str(symlink_scan.get("error", "A symbolic link is present in the managed path."))
+		)
+	var resolved_root := _resolve_segments(dir_access, base_abs, root_segments)
+	if not bool(resolved_root.get("ok", false)):
+		return _path_safety_error(
+			result,
+			str(resolved_root.get("error_code", ERROR_PATH_RESOLUTION_FAILED)),
+			str(resolved_root.get("error", "Could not resolve the managed root."))
+		)
+	if bool(resolved_root.get("had_symlink", false)):
+		return _path_safety_error(
+			result,
+			ERROR_SYMLINK_NOT_ALLOWED,
+			"Symbolic links are not allowed in the managed root: %s" % str(resolved_root.get("symlink_path", ""))
+		)
+	var resolved_destination := _resolve_segments(dir_access, base_abs, destination_segments)
+	if not bool(resolved_destination.get("ok", false)):
+		return _path_safety_error(
+			result,
+			str(resolved_destination.get("error_code", ERROR_PATH_RESOLUTION_FAILED)),
+			str(resolved_destination.get("error", "Could not resolve the managed destination."))
+		)
+	if bool(resolved_destination.get("had_symlink", false)):
+		return _path_safety_error(
+			result,
+			ERROR_SYMLINK_NOT_ALLOWED,
+			"Symbolic links are not allowed in the managed path: %s" % str(resolved_destination.get("symlink_path", ""))
+		)
+	result.resolved_managed_root = str(resolved_root.get("resolved_path", "")).simplify_path().trim_suffix("/")
+	result.resolved_path = str(resolved_destination.get("resolved_path", "")).simplify_path().trim_suffix("/")
+	if (
+		result.resolved_path == result.resolved_managed_root
+		or not result.resolved_path.begins_with(result.resolved_managed_root + "/")
+	):
+		return _path_safety_error(
+			result,
+			ERROR_OUTSIDE_MANAGED_ROOT,
+			"Resolved destination is outside the actual managed root: %s" % result.resolved_path
+		)
+	result.ok = true
+	return result
+
+
+static func are_symlink_checks_supported() -> bool:
+	return OS.get_name() in ["Linux", "macOS", "Windows"]
+
+
+static func _path_safety_error(result: Dictionary, code: String, message: String) -> Dictionary:
+	result.ok = false
+	result.error_code = code
+	result.error = message
+	return result
+
+
+static func _scheme_parts(normalized_path: String) -> Dictionary:
+	if normalized_path.begins_with("res://"):
+		return {"scheme": "res", "relative": normalized_path.trim_prefix("res://")}
+	if normalized_path.begins_with("user://"):
+		return {"scheme": "user", "relative": normalized_path.trim_prefix("user://")}
+	return {}
+
+
+static func _path_segments(relative_path: String) -> Array[String]:
+	var segments: Array[String] = []
+	var normalized := relative_path.replace("\\", "/")
+	for segment in normalized.split("/", true):
+		if segment.is_empty() or segment == ".":
+			continue
+		segments.append(segment)
+	return segments
+
+
+static func _join_absolute(base_absolute: String, segment: String) -> String:
+	if base_absolute.ends_with("/"):
+		return base_absolute + segment
+	return base_absolute + "/" + segment
+
+
+static func _find_symlink_component(
+	dir_access: DirAccess, base_absolute: String, segments: Array[String]
+) -> Dictionary:
+	var current := base_absolute
+	for segment in segments:
+		current = _join_absolute(current, segment)
+		if dir_access.is_link(current):
+			return {
+				"ok": false,
+				"error_code": ERROR_SYMLINK_NOT_ALLOWED,
+				"error": "Symbolic links are not allowed in the managed root or its descendants: %s" % current,
+				"path": current,
+			}
+	return {"ok": true, "error_code": "", "error": "", "path": ""}
+
+
+static func _resolve_segments(
+	dir_access: DirAccess, base_absolute: String, segments: Array[String]
+) -> Dictionary:
+	var result := {
+		"ok": false,
+		"resolved_path": "",
+		"had_symlink": false,
+		"symlink_path": "",
+		"error_code": "",
+		"error": "",
+	}
+	var current := base_absolute
+	var pending: Array[String] = []
+	for segment in segments:
+		pending.append(segment)
+	var hops := 0
+	while not pending.is_empty():
+		var segment: String = pending.pop_front()
+		if segment.is_empty() or segment == ".":
+			continue
+		if segment == "..":
+			current = current.get_base_dir().trim_suffix("/")
+			if current.is_empty() or current == ":":
+				result.error_code = ERROR_PATH_RESOLUTION_FAILED
+				result.error = "Managed path resolves above the filesystem root."
+				return result
+			continue
+		var candidate := _join_absolute(current, segment)
+		if dir_access.is_link(candidate):
+			hops += 1
+			if hops > 40:
+				result.error_code = ERROR_PATH_RESOLUTION_FAILED
+				result.error = "Managed path has too many symbolic link jumps: %s" % candidate
+				return result
+			var target := dir_access.read_link(candidate).replace("\\", "/")
+			if target.is_empty():
+				result.error_code = ERROR_PATH_RESOLUTION_FAILED
+				result.error = "Could not read symbolic link target: %s" % candidate
+				return result
+			result.had_symlink = true
+			result.symlink_path = candidate
+			if target.is_absolute_path():
+				current = target.simplify_path().trim_suffix("/")
+			else:
+				var target_segments := _path_segments(target)
+				for index in range(target_segments.size() - 1, -1, -1):
+					pending.push_front(target_segments[index])
+			continue
+		current = candidate
+	result.ok = true
+	result.resolved_path = current.simplify_path()
+	return result
 
 
 static func _path_exists(path: String) -> bool:

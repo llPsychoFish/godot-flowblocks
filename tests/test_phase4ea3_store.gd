@@ -27,10 +27,13 @@ func _remove_tree(path: String) -> void:
 	while entry != "":
 		if entry != "." and entry != "..":
 			var child := path + entry
-			if dir.current_is_dir():
+			var child_abs := ProjectSettings.globalize_path(child)
+			if dir.is_link(child_abs):
+				DirAccess.remove_absolute(child_abs)
+			elif dir.current_is_dir():
 				_remove_tree(child + "/")
 			else:
-				DirAccess.remove_absolute(ProjectSettings.globalize_path(child))
+				DirAccess.remove_absolute(child_abs)
 		entry = dir.get_next()
 	dir.list_dir_end()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
@@ -42,6 +45,15 @@ func _write_bytes(path: String, bytes: PackedByteArray) -> void:
 	assert_not_null(file)
 	file.store_buffer(bytes)
 	file.close()
+
+
+func _make_symlink(link_path: String, target_path: String) -> Error:
+	var link_absolute := ProjectSettings.globalize_path(link_path)
+	DirAccess.make_dir_recursive_absolute(link_absolute.get_base_dir())
+	var dir_access := DirAccess.open(ProjectSettings.globalize_path("res://"))
+	if dir_access == null:
+		return ERR_CANT_CREATE
+	return dir_access.create_link(ProjectSettings.globalize_path(target_path), link_absolute)
 
 
 func _read_bytes(path: String) -> PackedByteArray:
@@ -313,6 +325,83 @@ func test_write_new_bytes_failure_cleans_temp_and_created_directories() -> void:
 	assert_false(DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(target_path.get_base_dir())))
 	assert_false(DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(MANAGED_ROOT + "created_by_tx")))
 	assert_false(DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(MANAGED_ROOT)))
+
+
+func test_validate_managed_destination_returns_resolved_paths_inside_root() -> void:
+	var target_path := MANAGED_ROOT + "resolved/Player_hash_adopted_base.gd"
+	var safety: Dictionary = Identity.validate_managed_destination(target_path, MANAGED_ROOT)
+	assert_true(safety["ok"], str(safety.get("error", "")))
+	assert_false(str(safety["resolved_path"]).is_empty())
+	assert_false(str(safety["resolved_managed_root"]).is_empty())
+	assert_true(str(safety["resolved_path"]).begins_with(str(safety["resolved_managed_root"]) + "/"))
+
+
+func test_copy_source_rejects_symlinked_managed_directory_pointing_outside() -> void:
+	var outside_dir := TEST_ROOT + "outside/"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(outside_dir))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(MANAGED_ROOT))
+	var link_path := MANAGED_ROOT + "linked"
+	assert_eq(_make_symlink(link_path, outside_dir), OK)
+	var original_path := TEST_ROOT + "source/player.gd"
+	var original_bytes := "extends Node2D\n".to_utf8_buffer()
+	_write_bytes(original_path, original_bytes)
+	var target_path := link_path + "/Player_hash_adopted_base.gd"
+	var result: Dictionary = Store.copy_source_to_managed(original_path, target_path, MANAGED_ROOT)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Store.ERROR_SYMLINK_NOT_ALLOWED)
+	assert_false(FileAccess.file_exists(target_path))
+	assert_false(FileAccess.file_exists(outside_dir + "Player_hash_adopted_base.gd"))
+	assert_eq(_read_bytes(original_path), original_bytes)
+
+
+func test_write_new_bytes_rejects_symlinked_managed_root() -> void:
+	var real_root := TEST_ROOT + "real_managed/"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(real_root))
+	var linked_root := TEST_ROOT + "linked_managed"
+	assert_eq(_make_symlink(linked_root, real_root), OK)
+	var managed_root := linked_root + "/"
+	var target_path := managed_root + "nested/Player_hash_adopted_base.gd"
+	var result: Dictionary = Store.write_new_bytes(
+		target_path, "extends Node2D\n".to_utf8_buffer(), managed_root
+	)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Store.ERROR_SYMLINK_NOT_ALLOWED)
+	assert_false(FileAccess.file_exists(real_root + "nested/Player_hash_adopted_base.gd"))
+
+
+func test_write_new_bytes_rejects_symlink_target_path() -> void:
+	var target_path := MANAGED_ROOT + "dangling/Player_hash_adopted_base.gd"
+	var outside_file := TEST_ROOT + "outside_file.gd"
+	assert_eq(_make_symlink(target_path, outside_file), OK)
+	var result: Dictionary = Store.write_new_bytes(
+		target_path, "extends Node2D\n".to_utf8_buffer(), MANAGED_ROOT
+	)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Store.ERROR_SYMLINK_NOT_ALLOWED)
+	assert_false(FileAccess.file_exists(outside_file))
+
+
+func test_write_adopted_base_bytes_writes_supplied_bytes_and_checks_expected_hash() -> void:
+	var original_path := TEST_ROOT + "source/captured.gd"
+	var captured_bytes := "extends Node2D\n# captured bytes\n".to_utf8_buffer()
+	var captured_sha := Identity.compute_bytes_sha256(captured_bytes)
+	_write_bytes(original_path, captured_bytes)
+	_write_bytes(original_path, "extends Node2D\n# changed after capture\n".to_utf8_buffer())
+	var target_path := MANAGED_ROOT + "captured/Player_hash_adopted_base.gd"
+	var result: Dictionary = Store.write_adopted_base_bytes(
+		captured_bytes, captured_sha, original_path, target_path, MANAGED_ROOT
+	)
+	assert_true(result["ok"], str(result.get("error", "")))
+	assert_eq(_read_bytes(target_path), captured_bytes)
+	assert_eq(result["original_sha256"], captured_sha)
+	assert_eq(result["adopted_sha256"], captured_sha)
+	var bad_target := MANAGED_ROOT + "bad/Player_hash_adopted_base.gd"
+	var bad_result: Dictionary = Store.write_adopted_base_bytes(
+		captured_bytes, "0".repeat(64), original_path, bad_target, MANAGED_ROOT
+	)
+	assert_false(bad_result["ok"])
+	assert_eq(bad_result["error_code"], Store.ERROR_SOURCE_CHANGED)
+	assert_false(FileAccess.file_exists(bad_target))
 
 
 func test_remove_created_file_checks_hash_before_deleting() -> void:

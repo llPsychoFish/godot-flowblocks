@@ -48,10 +48,13 @@ func _remove_tree(path: String) -> void:
 	while entry != "":
 		if entry != "." and entry != "..":
 			var child := path + entry
-			if dir.current_is_dir():
+			var child_abs := ProjectSettings.globalize_path(child)
+			if dir.is_link(child_abs):
+				DirAccess.remove_absolute(child_abs)
+			elif dir.current_is_dir():
 				_remove_tree(child + "/")
 			else:
-				DirAccess.remove_absolute(ProjectSettings.globalize_path(child))
+				DirAccess.remove_absolute(child_abs)
 		entry = dir.get_next()
 	dir.list_dir_end()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
@@ -75,6 +78,15 @@ func _write_bytes(path: String, bytes: PackedByteArray) -> void:
 
 func _load_script(path: String):
 	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+
+
+func _make_symlink(link_path: String, target_path: String) -> Error:
+	var link_absolute := ProjectSettings.globalize_path(link_path)
+	DirAccess.make_dir_recursive_absolute(link_absolute.get_base_dir())
+	var dir_access := DirAccess.open(ProjectSettings.globalize_path("res://"))
+	if dir_access == null:
+		return ERR_CANT_CREATE
+	return dir_access.create_link(ProjectSettings.globalize_path(target_path), link_absolute)
 
 
 func _make_block_script(version: int = 1, visual_code: String = "visual_ready_count += 5"):
@@ -639,6 +651,112 @@ func test_failure_after_metadata_restores_metadata_baselines_and_provenance() ->
 	_cleanup_scene(setup)
 
 
+func test_commit_rejects_symlinked_managed_root_before_writing() -> void:
+	var setup := _setup()
+	var target: Node2D = setup["target"]
+	var block_code = setup["block_code"]
+	var preflight := _fresh_preflight(block_code)
+	var report := _confirmed_report(preflight)
+	var original_path := str(setup["original_path"])
+	var original_bytes := FileAccess.get_file_as_bytes(original_path)
+	var real_root := TEST_ROOT + "real_managed/"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(real_root))
+	var linked_root := MANAGED_ROOT.trim_suffix("/")
+	assert_eq(_make_symlink(linked_root, real_root), OK)
+	var result: Dictionary = Writer.commit(
+		block_code, report, SCENE_PATH, _options(preflight)
+	)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Writer.ERROR_UNSAFE_MANAGED_PATH)
+	assert_eq(FileAccess.get_file_as_bytes(original_path), original_bytes)
+	assert_eq(target.get_script(), setup["original_script"])
+	assert_eq(str(setup["block_script"].generated_script_path), "")
+	assert_false(DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(real_root + "tests")))
+	_cleanup_scene(setup)
+
+
+func test_commit_rejects_symlink_introduced_after_prepare_before_copy() -> void:
+	var setup := _setup()
+	var target: Node2D = setup["target"]
+	var block_code = setup["block_code"]
+	var preflight := _fresh_preflight(block_code)
+	var report := _confirmed_report(preflight)
+	var original_path := str(setup["original_path"])
+	var original_bytes := FileAccess.get_file_as_bytes(original_path)
+	var outside_dir := TEST_ROOT + "outside/"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(outside_dir))
+	var link_errors: Array = []
+	var hook := func(stage: String, _context):
+		if stage == Writer.STAGE_BEFORE_ADOPTED_BASE_WRITE:
+			link_errors.append(_make_symlink(MANAGED_ROOT + "tests", outside_dir))
+			return {"ok": true}
+		return {"ok": true}
+	var result: Dictionary = Writer.commit(
+		block_code,
+		report,
+		SCENE_PATH,
+		_options(preflight, {"failure_hook": hook})
+	)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Writer.ERROR_UNSAFE_MANAGED_PATH)
+	assert_eq(result["failed_stage"], Writer.STAGE_BEFORE_ADOPTED_BASE_WRITE)
+	assert_true(result["rollback_ok"])
+	assert_null(result.get("base_write_result"))
+	assert_eq(link_errors, [OK])
+	assert_true(DirAccess.open(ProjectSettings.globalize_path("res://")).is_link(ProjectSettings.globalize_path(MANAGED_ROOT + "tests")))
+	assert_false(FileAccess.file_exists(str(result["adopted_base_path"])))
+	assert_false(FileAccess.file_exists(str(result["generated_path"])))
+	var outside_files: Array = []
+	var outside_access := DirAccess.open(outside_dir)
+	if outside_access != null:
+		outside_access.list_dir_begin()
+		var entry := outside_access.get_next()
+		while entry != "":
+			if entry != "." and entry != "..":
+				outside_files.append(entry)
+			entry = outside_access.get_next()
+		outside_access.list_dir_end()
+	assert_true(outside_files.is_empty())
+	assert_eq(FileAccess.get_file_as_bytes(original_path), original_bytes)
+	assert_eq(target.get_script(), setup["original_script"])
+	_cleanup_scene(setup)
+
+
+func test_commit_rechecks_original_after_adopted_base_write() -> void:
+	var setup := _setup()
+	var target: Node2D = setup["target"]
+	var block_code = setup["block_code"]
+	var block_script = setup["block_script"]
+	var preflight := _fresh_preflight(block_code)
+	var report := _confirmed_report(preflight)
+	var original_path := str(setup["original_path"])
+	var changed_bytes := (DEFAULT_SCRIPT + "\n# changed after base copy\n").to_utf8_buffer()
+	var hook := func(stage: String, _context):
+		if stage == Writer.STAGE_AFTER_ADOPTED_BASE_WRITE:
+			_write_bytes(original_path, changed_bytes)
+		return {"ok": true}
+	var result: Dictionary = Writer.commit(
+		block_code,
+		report,
+		SCENE_PATH,
+		_options(preflight, {"failure_hook": hook})
+	)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Writer.ERROR_SOURCE_CHANGED)
+	assert_eq(result["failed_stage"], Writer.STAGE_AFTER_ADOPTED_BASE_WRITE)
+	assert_true(result["rollback_ok"])
+	assert_false(result.has("generated_write_result"))
+	assert_false(FileAccess.file_exists(str(result["adopted_base_path"])))
+	assert_false(FileAccess.file_exists(str(result["generated_path"])))
+	assert_false(DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(MANAGED_ROOT)))
+	assert_eq(FileAccess.get_file_as_bytes(original_path), changed_bytes)
+	assert_eq(target.get_script(), setup["original_script"])
+	assert_eq(str(block_script.generated_script_path), "")
+	assert_null(block_script.adoption_provenance)
+	assert_true(block_script.managed_function_baselines.is_empty())
+	_cleanup_scene(setup)
+
+
 func test_commit_preserves_exact_bytes_for_bom_crlf_non_ascii_and_no_final_newline() -> void:
 	var source_without_bom := (
 		"extends Node2D\r\n"
@@ -662,6 +780,8 @@ func test_commit_preserves_exact_bytes_for_bom_crlf_non_ascii_and_no_final_newli
 	var adopted_base_path := str(result["adopted_base_path"])
 	assert_eq(FileAccess.get_file_as_bytes(adopted_base_path), raw_bytes)
 	assert_eq(FileAccess.get_file_as_bytes(original_path), raw_bytes)
+	assert_eq(str(result["base_write_result"]["original_sha256"]), Identity.compute_bytes_sha256(raw_bytes))
+	assert_eq(str(result["base_write_result"]["adopted_sha256"]), Identity.compute_bytes_sha256(raw_bytes))
 	assert_eq(
 		setup["block_script"].adoption_provenance.adopted_base_sha256,
 		Identity.compute_bytes_sha256(raw_bytes)

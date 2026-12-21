@@ -18,6 +18,10 @@ const ERROR_WRITE_FAILED := "WriteFailed"
 const ERROR_TEMP_WRITE_FAILED := "TempWriteFailed"
 const ERROR_VERIFY_FAILED := "CopyVerificationFailed"
 const ERROR_RENAME_FAILED := "RenameFailed"
+const ERROR_SOURCE_CHANGED := "SourceChanged"
+const ERROR_SYMLINK_NOT_ALLOWED := "symlink_not_allowed"
+const ERROR_PATH_RESOLUTION_FAILED := "path_resolution_failed"
+const ERROR_SYMLINK_CHECKS_UNSUPPORTED := "symlink_checks_unsupported"
 
 
 static func read_bytes(path: String) -> Dictionary:
@@ -141,33 +145,83 @@ static func validate_utf8_bytes(bytes: PackedByteArray) -> Dictionary:
 
 ## Copies the original script bytes into a new managed adopted-base file.
 ## The original file is only opened for reading and is never modified.
+## The bytes are read once and the same in-memory bytes are written.
 static func copy_source_to_managed(
 	original_path: String,
 	adopted_base_path: String,
 	managed_root: String = Identity.GENERATED_ROOT,
 	rename_override: Callable = Callable(),
 ) -> Dictionary:
-	var result := {
-		"ok": false,
-		"error_code": "",
-		"error": "",
-		"original_script_path": "",
-		"adopted_base_path": "",
-		"original_sha256": "",
-		"adopted_sha256": "",
-		"byte_count": 0,
-		"has_bom": false,
-		"created_directories": [],
-	}
 	var source_path := str(original_path).strip_edges().simplify_path()
 	var target_path := str(adopted_base_path).strip_edges().simplify_path()
-	result.original_script_path = source_path
-	result.adopted_base_path = target_path
+	var preliminary := _copy_paths_result(source_path, target_path)
+	if source_path.is_empty():
+		return _fail(preliminary, ERROR_SOURCE_READ_FAILED, "Original script path is required.")
+	if target_path.is_empty() or not Identity.is_managed_path(target_path, managed_root):
+		return _fail(
+			preliminary,
+			ERROR_OUTSIDE_MANAGED_ROOT,
+			"Adopted base path is outside the managed root: %s" % target_path
+		)
+	if Identity.is_managed_path(source_path, managed_root):
+		return _fail(
+			preliminary,
+			ERROR_ORIGINAL_IN_MANAGED_ROOT,
+			"Original script must be outside the managed root: %s" % source_path
+		)
+	if source_path == target_path:
+		return _fail(
+			preliminary,
+			ERROR_PATH_COLLISION,
+			"Adopted base path must be different from the original script path."
+		)
+	var safety := Identity.validate_managed_destination(target_path, managed_root)
+	if not bool(safety.get("ok", false)):
+		return _fail(
+			preliminary,
+			str(safety.get("error_code", ERROR_PATH_RESOLUTION_FAILED)),
+			str(safety.get("error", "Adopted base path failed safety checks."))
+		)
+	if _path_exists(target_path):
+		return _fail(
+			preliminary,
+			ERROR_PATH_COLLISION,
+			"Refusing to overwrite an existing adopted base path: %s" % target_path
+		)
+	var source := read_bytes(source_path)
+	if not bool(source.get("ok", false)):
+		return _fail(
+			preliminary,
+			ERROR_SOURCE_READ_FAILED,
+			str(source.get("error", "Could not read original script."))
+		)
+	return write_adopted_base_bytes(
+		source.bytes,
+		str(source.sha256),
+		source_path,
+		target_path,
+		managed_root,
+		rename_override
+	)
+
+
+## Writes exact in-memory bytes into a new adopted base file.
+## The original script is not read again here. The supplied bytes must match
+## expected_sha256, and the destination is verified against that same hash.
+static func write_adopted_base_bytes(
+	bytes: PackedByteArray,
+	expected_sha256: String,
+	original_path: String,
+	adopted_base_path: String,
+	managed_root: String = Identity.GENERATED_ROOT,
+	rename_override: Callable = Callable(),
+) -> Dictionary:
+	var source_path := str(original_path).strip_edges().simplify_path()
+	var target_path := str(adopted_base_path).strip_edges().simplify_path()
+	var result := _copy_paths_result(source_path, target_path)
 	if source_path.is_empty():
 		return _fail(result, ERROR_SOURCE_READ_FAILED, "Original script path is required.")
-	if target_path.is_empty():
-		return _fail(result, ERROR_OUTSIDE_MANAGED_ROOT, "Adopted base path is required.")
-	if not Identity.is_managed_path(target_path, managed_root):
+	if target_path.is_empty() or not Identity.is_managed_path(target_path, managed_root):
 		return _fail(
 			result,
 			ERROR_OUTSIDE_MANAGED_ROOT,
@@ -185,20 +239,19 @@ static func copy_source_to_managed(
 			ERROR_PATH_COLLISION,
 			"Adopted base path must be different from the original script path."
 		)
+	var safety := Identity.validate_managed_destination(target_path, managed_root)
+	if not bool(safety.get("ok", false)):
+		return _fail(
+			result,
+			str(safety.get("error_code", ERROR_PATH_RESOLUTION_FAILED)),
+			str(safety.get("error", "Adopted base path failed safety checks."))
+		)
 	if _path_exists(target_path):
 		return _fail(
 			result,
 			ERROR_PATH_COLLISION,
 			"Refusing to overwrite an existing adopted base path: %s" % target_path
 		)
-	var source := read_bytes(source_path)
-	if not bool(source.get("ok", false)):
-		return _fail(
-			result,
-			ERROR_SOURCE_READ_FAILED,
-			str(source.get("error", "Could not read original script."))
-		)
-	var bytes: PackedByteArray = source.bytes
 	var encoding := validate_utf8_bytes(bytes)
 	if not bool(encoding.get("ok", false)):
 		return _fail(
@@ -206,9 +259,16 @@ static func copy_source_to_managed(
 			ERROR_INVALID_SOURCE_ENCODING,
 			str(encoding.get("error", "Source is not valid UTF-8."))
 		)
-	result.original_sha256 = str(source.sha256)
-	result.byte_count = int(source.byte_count)
+	result.original_sha256 = expected_sha256
+	result.byte_count = bytes.size()
 	result.has_bom = bool(encoding.has_bom)
+	var actual_sha256 := Identity.compute_bytes_sha256(bytes)
+	if actual_sha256 != expected_sha256:
+		return _fail(
+			result,
+			ERROR_SOURCE_CHANGED,
+			"In-memory bytes do not match the expected original script SHA-256."
+		)
 	var write_result := write_new_bytes(target_path, bytes, managed_root, rename_override)
 	if not bool(write_result.get("ok", false)):
 		result.error_code = str(write_result.get("error_code", ERROR_WRITE_FAILED))
@@ -217,8 +277,30 @@ static func copy_source_to_managed(
 		return result
 	result.ok = true
 	result.adopted_sha256 = str(write_result.sha256)
+	if result.adopted_sha256 != expected_sha256:
+		remove_created_file(target_path, result.adopted_sha256, result.created_directories)
+		result.ok = false
+		result.adopted_sha256 = ""
+		result.error_code = ERROR_VERIFY_FAILED
+		result.error = "Written adopted base does not match the expected original script SHA-256."
+		return result
 	result.created_directories = write_result.get("created_directories", [])
 	return result
+
+
+static func _copy_paths_result(source_path: String, target_path: String) -> Dictionary:
+	return {
+		"ok": false,
+		"error_code": "",
+		"error": "",
+		"original_script_path": source_path,
+		"adopted_base_path": target_path,
+		"original_sha256": "",
+		"adopted_sha256": "",
+		"byte_count": 0,
+		"has_bom": false,
+		"created_directories": [],
+	}
 
 
 ## Writes raw bytes into a new managed file. Existing files are never replaced.
@@ -246,6 +328,13 @@ static func write_new_bytes(
 			ERROR_OUTSIDE_MANAGED_ROOT,
 			"Path is outside the managed root: %s" % target_path
 		)
+	var safety := Identity.validate_managed_destination(target_path, managed_root)
+	if not bool(safety.get("ok", false)):
+		return _fail(
+			result,
+			str(safety.get("error_code", ERROR_PATH_RESOLUTION_FAILED)),
+			str(safety.get("error", "Target path failed safety checks."))
+		)
 	var encoding := validate_utf8_bytes(bytes)
 	if not bool(encoding.get("ok", false)):
 		return _fail(
@@ -265,6 +354,14 @@ static func write_new_bytes(
 		result.error_code = ERROR_WRITE_FAILED
 		result.error = str(prepared.get("error", "Could not prepare target directory."))
 		return result
+	var prepared_safety := Identity.validate_managed_destination(target_path, managed_root)
+	if not bool(prepared_safety.get("ok", false)):
+		_cleanup_empty_directories(result.created_directories)
+		return _fail(
+			result,
+			str(prepared_safety.get("error_code", ERROR_PATH_RESOLUTION_FAILED)),
+			str(prepared_safety.get("error", "Target directory failed safety checks."))
+		)
 	var expected_sha := Identity.compute_bytes_sha256(bytes)
 	var temp_path := _next_temp_path(target_path)
 	var temp_absolute := ProjectSettings.globalize_path(temp_path)

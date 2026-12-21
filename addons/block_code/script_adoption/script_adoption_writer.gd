@@ -42,6 +42,7 @@ const ERROR_INHERITANCE_PLAN_FAILED := "inheritance_plan_failed"
 const ERROR_UNSUPPORTED_CHAIN := "unsupported_inheritance_chain"
 const ERROR_IDENTITY_MISMATCH := "identity_mismatch"
 const ERROR_PATH_COLLISION := "path_collision"
+const ERROR_UNSAFE_MANAGED_PATH := "unsafe_managed_path"
 const ERROR_INVALID_SOURCE_ENCODING := "invalid_source_encoding"
 const ERROR_SOURCE_PARSE_FAILED := "source_parse_failed"
 const ERROR_GENERATION_FAILED := "generation_failed"
@@ -296,11 +297,17 @@ static func prepare(
 	)
 	result["identity"] = identity_paths
 	if not bool(identity_paths.get("ok", false)):
-		var identity_error_code := (
-			ERROR_PATH_COLLISION
-			if str(identity_paths.get("error_code", "")) == "path_collision"
-			else ERROR_IDENTITY_MISMATCH
-		)
+		var identity_code := str(identity_paths.get("error_code", ""))
+		var identity_error_code := ERROR_IDENTITY_MISMATCH
+		if identity_code == "path_collision":
+			identity_error_code = ERROR_PATH_COLLISION
+		elif identity_code in [
+			Identity.ERROR_SYMLINK_NOT_ALLOWED,
+			Identity.ERROR_PATH_RESOLUTION_FAILED,
+			Identity.ERROR_SYMLINK_CHECKS_UNSUPPORTED,
+			Identity.ERROR_OUTSIDE_MANAGED_ROOT,
+		]:
+			identity_error_code = ERROR_UNSAFE_MANAGED_PATH
 		return _fail_result(
 			result,
 			identity_error_code,
@@ -496,6 +503,19 @@ static func commit(
 			options,
 			before_hook
 		)
+	var destination_check := _validate_write_destinations(
+		generated_path, adopted_base_path, managed_root
+	)
+	if not bool(destination_check.get("ok", false)):
+		return _commit_failure(
+			prepared,
+			target,
+			block_script,
+			snapshot,
+			STAGE_BEFORE_ADOPTED_BASE_WRITE,
+			options,
+			destination_check
+		)
 	var pre_copy_source := Store.read_bytes(original_path)
 	if (
 		not bool(pre_copy_source.get("ok", false))
@@ -513,9 +533,28 @@ static func commit(
 				"error": "The original script changed before copying. No files were written.",
 			}
 		)
+	var source_bytes: PackedByteArray = pre_copy_source.get("bytes", PackedByteArray())
+	if Identity.compute_bytes_sha256(source_bytes) != original_sha256:
+		return _commit_failure(
+			prepared,
+			target,
+			block_script,
+			snapshot,
+			STAGE_BEFORE_ADOPTED_BASE_WRITE,
+			options,
+			{
+				"error_code": ERROR_SOURCE_CHANGED,
+				"error": "The in-memory original script bytes do not match the fresh preflight hash. No files were written.",
+			}
+		)
 
-	var base_result := Store.copy_source_to_managed(
-		original_path, adopted_base_path, managed_root, _rename_override(options)
+	var base_result := Store.write_adopted_base_bytes(
+		source_bytes,
+		original_sha256,
+		original_path,
+		adopted_base_path,
+		managed_root,
+		_rename_override(options)
 	)
 	prepared["base_write_result"] = base_result
 	base_dirs = base_result.get("created_directories", [])
@@ -534,7 +573,6 @@ static func commit(
 			base_dirs
 		)
 	base_written = true
-	prepared["adopted_base_sha256"] = str(base_result.get("adopted_sha256", ""))
 	if str(base_result.get("original_sha256", "")) != original_sha256:
 		return _commit_failure(
 			prepared,
@@ -549,6 +587,21 @@ static func commit(
 			},
 			base_dirs
 		)
+	if str(base_result.get("adopted_sha256", "")) != original_sha256:
+		return _commit_failure(
+			prepared,
+			target,
+			block_script,
+			snapshot,
+			STAGE_BEFORE_ADOPTED_BASE_WRITE,
+			options,
+			{
+				"error_code": ERROR_FINAL_VERIFICATION_FAILED,
+				"error": "The adopted base copy byte hash does not match the original script.",
+			},
+			base_dirs
+		)
+	prepared["adopted_base_sha256"] = str(base_result.get("adopted_sha256", ""))
 
 	var after_base_hook := _check_failure_hook(options, STAGE_AFTER_ADOPTED_BASE_WRITE, prepared)
 	if not bool(after_base_hook.get("ok", false)):
@@ -560,6 +613,24 @@ static func commit(
 			STAGE_AFTER_ADOPTED_BASE_WRITE,
 			options,
 			after_base_hook,
+			base_dirs
+		)
+	var original_after_base := Store.read_bytes(original_path)
+	if (
+		not bool(original_after_base.get("ok", false))
+		or str(original_after_base.get("sha256", "")) != original_sha256
+	):
+		return _commit_failure(
+			prepared,
+			target,
+			block_script,
+			snapshot,
+			STAGE_AFTER_ADOPTED_BASE_WRITE,
+			options,
+			{
+				"error_code": ERROR_SOURCE_CHANGED,
+				"error": "The original script changed after the adopted base was copied.",
+			},
 			base_dirs
 		)
 
@@ -1316,7 +1387,31 @@ static func _verify_final_state(
 		return {"ok": false, "error": "The adopted base is outside the managed root."}
 	if generated_path == adopted_base_path or generated_path == original_path or adopted_base_path == original_path:
 		return {"ok": false, "error": "Ownership paths must remain distinct."}
+	var destination_check := _validate_write_destinations(
+		generated_path, adopted_base_path, managed_root
+	)
+	if not bool(destination_check.get("ok", false)):
+		return {
+			"ok": false,
+			"error": str(destination_check.get("error", "Managed ownership paths failed safety checks.")),
+		}
 	return {"ok": true}
+
+
+static func _validate_write_destinations(
+	generated_path: String, adopted_base_path: String, managed_root: String
+) -> Dictionary:
+	for check_path in [generated_path, adopted_base_path]:
+		var safety := Identity.validate_managed_destination(str(check_path), managed_root)
+		if not bool(safety.get("ok", false)):
+			return {
+				"ok": false,
+				"error_code": ERROR_UNSAFE_MANAGED_PATH,
+				"error": str(safety.get("error", "Managed ownership path failed safety checks.")),
+				"path": str(safety.get("path", check_path)),
+				"safety_error_code": str(safety.get("error_code", "")),
+			}
+	return {"ok": true, "error_code": "", "error": "", "path": ""}
 
 
 static func _load_resource_script(path: String):
