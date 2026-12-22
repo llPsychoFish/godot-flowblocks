@@ -21,6 +21,13 @@ func _ready():
 
 	_update_parent_script()
 
+	# Mirror the target's process mode and process priority so blocks run under
+	# the same conditions and in the same ordering as the target itself.
+	var parent: Node = get_parent()
+	if parent != null:
+		process_mode = parent.process_mode
+		process_priority = parent.process_priority
+
 
 func _get_custom_or_native_class(node: Node):
 	if node.has_method("get_custom_class"):
@@ -94,7 +101,10 @@ func _legacy_update_parent_script():
 			persist_properties[property.name] = parent.get(property.name)
 
 	parent.set_script(script)
-	parent.set_process(true)
+	# FlowBlocks never forces the processing flag on. It reads/observes the
+	# flag but never writes a value the user's code may have set, so a
+	# handwritten set_process(false) in the user's _ready keeps blocks off
+	# and re-enabling processing resumes them.
 
 	# Set persisted script variables in new script
 	for property_name in persist_properties:
