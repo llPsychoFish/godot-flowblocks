@@ -6,11 +6,12 @@ const Store = preload("res://addons/block_code/script_coexistence/generated_scri
 const Validator = preload("res://addons/block_code/script_coexistence/generated_script_validator.gd")
 const CollisionChecker = preload("res://addons/block_code/script_coexistence/member_collision_checker.gd")
 const Generator = preload("res://addons/block_code/code_generation/script_generator.gd")
+const BlocksCatalog = preload("res://addons/block_code/code_generation/blocks_catalog.gd")
 const GenerationContext = preload("res://addons/block_code/code_generation/script_generation_context.gd")
 const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
 const ManagedFunctionBaseline = preload("res://addons/block_code/script_coexistence/managed_function_baseline.gd")
+const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
-
 
 static func generate_for_block_code(
 	block_code_node,
@@ -828,6 +829,7 @@ static func apply_runtime(
 	var expected_body_hash := _expected_body_hash(source)
 	var mode := int(plan.get("mode", Planner.Mode.LEGACY))
 	var synced_in_memory := false
+	var warned_user_modified := false
 
 	# Option A1: keep super() calls in sync with the live handwritten base script
 	# chain (including external edits made before the editor noticed) by compiling
@@ -837,10 +839,13 @@ static func apply_runtime(
 		if base_script != null:
 			_reload_base_script_chain_from_disk(base_script)
 			var live_base_methods: Array[String] = Planner.collect_base_method_names(base_script)
-			var synced_source := _sync_super_calls_in_generated_source(source, live_base_methods)
+			var synced_source := _sync_super_calls_in_generated_source(
+				source, live_base_methods, block_script
+			)
 			if not synced_source.is_empty() and synced_source != source:
 				var is_user_modified := bool(file_info.get("user_modified", false))
 				if is_user_modified:
+					warned_user_modified = true
 					var warning := (
 						"FlowBlocks generated script '%s' was manually edited and its super() calls "
 						+ "are out of date with the base script. It was left untouched; review and "
@@ -852,6 +857,14 @@ static func apply_runtime(
 					source = synced_source
 					expected_body_hash = _expected_body_hash(source)
 					synced_in_memory = true
+
+	if bool(file_info.get("user_modified", false)) and not warned_user_modified:
+		_add_runtime_warning(
+			result,
+			("FlowBlocks generated script '%s' was manually edited. Runtime apply does not "
+			+ "overwrite it. Save the blocks in the editor to review the changes before "
+			+ "regenerating it.") % generated_path
+		)
 
 	if (not synced_in_memory) and script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
 		result["ok"] = true
@@ -991,8 +1004,123 @@ static func _reload_base_script_chain_from_disk(base_script) -> void:
 			script.reload(true)
 
 
+static func _add_runtime_warning(result: Dictionary, message: String) -> void:
+	if result != null:
+		var warnings = result.get("warnings")
+		if warnings is Array:
+			warnings.append(message)
+	push_warning(message)
+
+
+static func _raw_code_leading_dispatches_from_block_script(block_script) -> Dictionary:
+	var by_method := {}
+	if block_script == null:
+		return by_method
+	var trees = block_script.get("block_serialization_trees")
+	if not (trees is Array):
+		return by_method
+	for tree in trees:
+		if tree == null:
+			continue
+		var root = tree.get("root")
+		if root == null:
+			continue
+		_collect_raw_leading_dispatch_sequence(root, by_method)
+	return by_method
+
+
+static func _collect_raw_leading_dispatch_sequence(root, by_method: Dictionary) -> void:
+	var children = root.get("children")
+	if not (children is Array) or children.is_empty():
+		return
+	var first = children[0]
+	if first == null or not RawCode.is_raw_code_name(str(first.get("name"))):
+		return
+	var raw_lines: PackedStringArray = str(first.get("raw_code")).split("\n")
+	if raw_lines.is_empty():
+		return
+	var first_stripped := raw_lines[0].strip_edges()
+	var raw_method := _generated_super_method_name(first_stripped)
+	if raw_method.is_empty():
+		return
+	var method_name := _serialized_entry_hook_method(root)
+	if method_name.is_empty():
+		method_name = raw_method
+	var sequence: Array[String] = []
+	for raw_line in raw_lines:
+		var stripped := raw_line.strip_edges()
+		if _generated_super_method_name(stripped).is_empty():
+			break
+		sequence.append(stripped)
+	if sequence.is_empty():
+		return
+	if not by_method.has(method_name):
+		by_method[method_name] = []
+	by_method[method_name].append(sequence)
+
+
+static func _serialized_entry_hook_method(root) -> String:
+	var root_name := str(root.get("name"))
+	match root_name:
+		"ready":
+			return "_flowblocks_on_ready"
+		"process":
+			return "_flowblocks_on_process"
+		"physics_process":
+			return "_flowblocks_on_physics_process"
+	BlocksCatalog.setup()
+	if not BlocksCatalog.has_block(StringName(root_name)):
+		return ""
+	var definition = BlocksCatalog.get_block(StringName(root_name))
+	if definition == null:
+		return ""
+	var signal_name := str(definition.get("signal_name")).strip_edges()
+	if signal_name.is_empty():
+		return ""
+	return "_flowblocks_on_%s" % signal_name
+
+
+static func _generated_super_method_name(stripped_line: String) -> String:
+	if not stripped_line.ends_with(Identity.GENERATED_SUPER_MARKER):
+		return ""
+	var marker_length := Identity.GENERATED_SUPER_MARKER.length()
+	var call_text := stripped_line.substr(0, stripped_line.length() - marker_length).strip_edges()
+	if not call_text.begins_with("super."):
+		return ""
+	var open_paren := call_text.find("(")
+	if open_paren == -1:
+		return ""
+	return call_text.substr(6, open_paren - 6).strip_edges()
+
+
+static func _candidate_is_raw_owned(
+	raw_sequences, next_stripped: String, lines, next_index: int
+) -> bool:
+	if not (raw_sequences is Array):
+		return false
+	for sequence in raw_sequences:
+		if not (sequence is Array):
+			continue
+		if sequence.is_empty() or next_stripped != str(sequence[0]):
+			continue
+		if _lines_follow_raw_leading(lines, next_index + 1, sequence):
+			continue
+		return true
+	return false
+
+
+static func _lines_follow_raw_leading(lines, start_index: int, raw_sequence: Array) -> bool:
+	for offset in raw_sequence.size():
+		var line_index := start_index + offset
+		if line_index >= lines.size():
+			return false
+		if str(lines[line_index]).strip_edges() != str(raw_sequence[offset]):
+			return false
+	return true
+
+
 static func _sync_super_calls_in_generated_source(
-	source: String, base_method_names: Array[String]
+	source: String, base_method_names: Array[String], block_script = null
 ) -> String:
 	var parsed := Identity.parse_header(source)
 	if not bool(parsed.get("valid", false)):
@@ -1002,6 +1130,7 @@ static func _sync_super_calls_in_generated_source(
 	var base_methods := {}
 	for method_name in base_method_names:
 		base_methods[str(method_name)] = true
+	var raw_leading_by_method := _raw_code_leading_dispatches_from_block_script(block_script)
 
 	var lines := body.split("\n")
 	var out_lines: Array[String] = []
@@ -1015,33 +1144,52 @@ static func _sync_super_calls_in_generated_source(
 			i += 1
 			continue
 		var method_name := str(managed["method"])
-		var expected_super := "\tsuper.%s(%s)" % [method_name, str(managed["args"])]
+		var expected_super := "\t" + Identity.generated_super_call(
+			method_name, str(managed["args"])
+		)
 		var should_have := base_methods.has(method_name)
+		var raw_leading = raw_leading_by_method.get(method_name, [])
 		var next_index := i + 1
-		var has_super := false
 		if next_index < lines.size():
-			var next_stripped := lines[next_index].strip_edges()
-			if next_stripped.begins_with("super.%s(" % method_name):
-				has_super = true
-		if should_have and not has_super:
-			out_lines.append(expected_super)
-			changed = true
-		elif (not should_have) and has_super:
-			i += 1
-			changed = true
-		elif should_have and has_super:
-			if lines[next_index] != expected_super:
+			var next_line := lines[next_index]
+			var next_stripped := next_line.strip_edges()
+			var is_generated_super := (
+				_is_generated_super_for(next_stripped, method_name)
+				and not _candidate_is_raw_owned(
+					raw_leading, next_stripped, lines, next_index
+				)
+			)
+			if is_generated_super:
+				if should_have:
+					if next_line != expected_super:
+						out_lines.append(expected_super)
+						changed = true
+					else:
+						out_lines.append(next_line)
+				else:
+					changed = true
+				i += 2
+				continue
+			if should_have:
 				out_lines.append(expected_super)
 				changed = true
-			else:
-				out_lines.append(lines[next_index])
-			i += 1
+		elif should_have:
+			out_lines.append(expected_super)
+			changed = true
 		i += 1
 
 	if not changed:
 		return source
 	var new_body := "\n".join(out_lines)
 	return Identity.make_source(new_body, source_id)
+
+
+static func _is_generated_super_for(stripped_line: String, method_name: String) -> bool:
+	if not stripped_line.ends_with(Identity.GENERATED_SUPER_MARKER):
+		return false
+	var marker_length := Identity.GENERATED_SUPER_MARKER.length()
+	var call_text := stripped_line.substr(0, stripped_line.length() - marker_length).strip_edges()
+	return call_text.begins_with("super.%s(" % method_name)
 
 
 static func _parse_managed_super_target(line: String) -> Dictionary:

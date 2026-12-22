@@ -186,7 +186,7 @@ static func generate_coexistence_script(
 		result.lifecycle_wrappers.append("_ready")
 		var ready_body := ""
 		if base_methods.has("_ready"):
-			ready_body += "\tsuper._ready()\n"
+			ready_body += "\t%s\n" % Identity.generated_super_call("_ready", "")
 		if not signal_hooks.is_empty():
 			ready_body += "\t_flowblocks_connect_signals()\n"
 		if has_ready:
@@ -200,7 +200,7 @@ static func generate_coexistence_script(
 		result.lifecycle_wrappers.append("_process")
 		var process_body := ""
 		if base_methods.has("_process"):
-			process_body += "\tsuper._process(delta)\n"
+			process_body += "\t%s\n" % Identity.generated_super_call("_process", "delta")
 		process_body += "\t_flowblocks_on_process(delta)\n"
 		sections.append({
 			"id": ScriptSectionLayout.wrapper_section_id("_process"),
@@ -211,7 +211,7 @@ static func generate_coexistence_script(
 		result.lifecycle_wrappers.append("_physics_process")
 		var physics_body := ""
 		if base_methods.has("_physics_process"):
-			physics_body += "\tsuper._physics_process(delta)\n"
+			physics_body += "\t%s\n" % Identity.generated_super_call("_physics_process", "delta")
 		physics_body += "\t_flowblocks_on_physics_process(delta)\n"
 		sections.append({
 			"id": ScriptSectionLayout.wrapper_section_id("_physics_process"),
@@ -238,7 +238,7 @@ static func generate_coexistence_script(
 		result.declared_methods.append("_flowblocks_on_ready")
 		var ready_super := ""
 		if base_methods.has("_flowblocks_on_ready"):
-			ready_super = "super._flowblocks_on_ready()"
+			ready_super = Identity.generated_super_call("_flowblocks_on_ready", "")
 		sections.append({
 			"id": ScriptSectionLayout.hook_section_id("_flowblocks_on_ready"),
 			"text": _function_section(
@@ -251,7 +251,7 @@ static func generate_coexistence_script(
 		result.declared_methods.append("_flowblocks_on_process")
 		var process_super := ""
 		if base_methods.has("_flowblocks_on_process"):
-			process_super = "super._flowblocks_on_process(delta)"
+			process_super = Identity.generated_super_call("_flowblocks_on_process", "delta")
 		sections.append({
 			"id": ScriptSectionLayout.hook_section_id("_flowblocks_on_process"),
 			"text": _function_section(
@@ -264,7 +264,7 @@ static func generate_coexistence_script(
 		result.declared_methods.append("_flowblocks_on_physics_process")
 		var physics_super := ""
 		if base_methods.has("_flowblocks_on_physics_process"):
-			physics_super = "super._flowblocks_on_physics_process(delta)"
+			physics_super = Identity.generated_super_call("_flowblocks_on_physics_process", "delta")
 		sections.append({
 			"id": ScriptSectionLayout.hook_section_id("_flowblocks_on_physics_process"),
 			"text": _function_section(
@@ -282,7 +282,7 @@ static func generate_coexistence_script(
 		result.declared_methods.append(hook_name)
 		var super_call := ""
 		if base_methods.has(hook_name):
-			super_call = "super.%s(%s)" % [hook_name, _format_arguments_names(args)]
+			super_call = Identity.generated_super_call(hook_name, _format_arguments_names(args))
 		var header := "func %s(%s) -> void:" % [hook_name, args_declaration]
 		sections.append({
 			"id": ScriptSectionLayout.hook_section_id(hook_name),

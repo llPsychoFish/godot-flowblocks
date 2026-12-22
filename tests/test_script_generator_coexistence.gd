@@ -122,17 +122,18 @@ func test_base_super_calls_and_signal_connections() -> void:
 	assert_true(not result.has_errors(), str(result.errors))
 	assert_false(result.source.contains("func _init("))
 	assert_true(result.source.contains("extends \"res://user.gd\"\n"))
+	var marker := Identity.GENERATED_SUPER_MARKER
 	assert_true(result.source.contains(
-		"func _ready() -> void:\n\tsuper._ready()\n\t_flowblocks_connect_signals()\n\t_flowblocks_on_ready()\n"
+		("func _ready() -> void:\n\tsuper._ready() %s\n\t_flowblocks_connect_signals()\n\t_flowblocks_on_ready()\n" % marker)
 	))
 	assert_true(result.source.contains(
-		"func _flowblocks_on_ready() -> void:\n\tsuper._flowblocks_on_ready()\n\tprint('Ready')\n"
+		("func _flowblocks_on_ready() -> void:\n\tsuper._flowblocks_on_ready() %s\n\tprint('Ready')\n" % marker)
 	))
 	assert_true(result.source.contains(
-		"func _flowblocks_on_body_entered(body: Node2D) -> void:\n\tsuper._flowblocks_on_body_entered(body)\n\tprint('Body')\n"
+		("func _flowblocks_on_body_entered(body: Node2D) -> void:\n\tsuper._flowblocks_on_body_entered(body) %s\n\tprint('Body')\n" % marker)
 	))
 	assert_true(result.source.contains(
-		"func _flowblocks_on_ping(value: int) -> void:\n\tsuper._flowblocks_on_ping(value)\n\tprint('Ping')\n"
+		("func _flowblocks_on_ping(value: int) -> void:\n\tsuper._flowblocks_on_ping(value) %s\n\tprint('Ping')\n" % marker)
 	))
 	assert_true(result.source.contains(
 		"if has_signal(\"body_entered\") and not is_connected(\"body_entered\", _flowblocks_on_body_entered):"

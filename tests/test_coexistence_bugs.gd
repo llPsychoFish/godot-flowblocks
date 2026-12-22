@@ -10,6 +10,7 @@ const BlockDefinition = preload("res://addons/block_code/code_generation/block_d
 const BlockScriptSerializationScript = preload("res://addons/block_code/serialization/block_script_serialization.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 const MainPanelScript = preload("res://addons/block_code/ui/main_panel.gd")
+const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 
 const TEST_ROOT := "user://coexistence_bug_tests/"
 const SCENE_PATH := "res://tests/coexistence_bug_scene.tscn"
@@ -81,6 +82,11 @@ func _ast_with_entries(entries: Array) -> ASTList:
 		var ast := BlockAST.new()
 		ast.root = BlockAST.ASTNode.new()
 		ast.root.data = _entry_def(entry["name"], entry["template"], entry.get("signal_name", ""))
+		if entry.has("raw_code"):
+			var raw_node := BlockAST.ASTNode.new()
+			raw_node.data = RawCode.get_definition()
+			raw_node.raw_code = str(entry["raw_code"])
+			ast.root.children.append(raw_node)
 		for stmt_code in entry.get("stmts", []):
 			var node := BlockAST.ASTNode.new()
 			node.data = _stmt_def(stmt_code)
@@ -408,6 +414,373 @@ func test_bug1_preserves_exports_signals_and_onready_across_swap() -> void:
 		target.call("_ready")
 	assert_eq(target.get("child_ref"), marker, "@onready variable must resolve after swap")
 	assert_eq(target.get("log"), ["USER:42", "BLOCK:42"])
+
+
+func _rewrite_generated_body_without_marker(gen_path: String) -> void:
+	var parsed := Identity.parse_header(_read_text(gen_path))
+	var kept: Array[String] = []
+	var removed := false
+	for line in str(parsed["body"]).split("\n"):
+		if not removed and line.contains(Identity.GENERATED_SUPER_MARKER):
+			removed = true
+			continue
+		kept.append(line)
+	_write_text(gen_path, Identity.make_source("\n".join(kept), str(parsed["source_id"])))
+
+
+func _strip_markers_from_generated_file(gen_path: String) -> void:
+	var parsed := Identity.parse_header(_read_text(gen_path))
+	var body := str(parsed["body"]).replace(" " + Identity.GENERATED_SUPER_MARKER, "")
+	_write_text(gen_path, Identity.make_source(body, str(parsed["source_id"])))
+
+
+func test_bug1_raw_code_super_call_is_not_mistaken_for_generated_dispatch() -> void:
+	var user_path := TEST_ROOT + "b1_rawsuper_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _flowblocks_on_ready() -> void:\n\tpass\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_rawsuper_blocks.gd"
+	var ast := _ast_with_entries([
+		{
+			"name": &"ready",
+			"template": "func _ready():",
+			"raw_code": "super._flowblocks_on_ready()  # keep-me\nlog.append(\"RAW\")",
+			"stmts": ["log.append(\"BLOCK\")"],
+		}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+
+	# Simulate a generated file whose body starts with the developer's raw super call.
+	_rewrite_generated_body_without_marker(gen_path)
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	var loaded_source := str(target.get_script().get_source_code())
+	assert_true(
+		loaded_source.contains("super._flowblocks_on_ready()  # keep-me"),
+		"Developer-authored super call must stay unchanged: %s" % loaded_source
+	)
+	target.call("_ready")
+	assert_eq(target.get("log"), ["RAW", "BLOCK"])
+	root.free()
+
+
+func test_bug1_raw_code_with_generated_marker_text_is_not_modified() -> void:
+	var user_path := TEST_ROOT + "b1_rawmarker_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _flowblocks_on_ready() -> void:\n\tpass\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_rawmarker_blocks.gd"
+	var raw_super_line := (
+		"super._flowblocks_on_ready()   %s" % Identity.GENERATED_SUPER_MARKER
+	)
+	var ast := _ast_with_entries([
+		{
+			"name": &"ready",
+			"template": "func _ready():",
+			"raw_code": raw_super_line + "\nlog.append(\"RAW\")",
+			"stmts": ["log.append(\"BLOCK\")"],
+		}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+	_rewrite_generated_body_without_marker(gen_path)
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	var loaded_source := str(target.get_script().get_source_code())
+	assert_true(
+		loaded_source.contains(raw_super_line),
+		"Raw code that looks like a generated marker must stay unchanged: %s" % loaded_source
+	)
+	target.call("_ready")
+	assert_eq(target.get("log"), ["RAW", "BLOCK"])
+	root.free()
+
+
+func test_bug1_raw_code_with_exact_generated_dispatch_is_not_modified() -> void:
+	var user_path := TEST_ROOT + "b1_exactmarker_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _flowblocks_on_ready() -> void:\n\tlog.append(\"BASE_HOOK\")\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_exactmarker_blocks.gd"
+	var exact_generated_call := Identity.generated_super_call("_flowblocks_on_ready", "")
+	var ast := _ast_with_entries([
+		{
+			"name": &"ready",
+			"template": "func _ready():",
+			"raw_code": exact_generated_call + "\nlog.append(\"RAW\")",
+			"stmts": ["log.append(\"BLOCK\")"],
+		}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+	_rewrite_generated_body_without_marker(gen_path)
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	var loaded_source := str(target.get_script().get_source_code())
+	assert_true(
+		loaded_source.contains(exact_generated_call),
+		"Exact marker-like raw code must stay unchanged: %s" % loaded_source
+	)
+	assert_eq(
+		loaded_source.count(exact_generated_call),
+		2,
+		"Generated dispatch and raw code must both be present: %s" % loaded_source
+	)
+	target.call("_ready")
+	assert_eq(target.get("log"), ["BASE_HOOK", "BASE_HOOK", "RAW", "BLOCK"])
+	root.free()
+
+
+func test_bug1_exact_generated_dispatch_collision_stays_stable_across_runtime_syncs() -> void:
+	var user_path := TEST_ROOT + "b1_exactrepeat_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _flowblocks_on_ready() -> void:\n\tlog.append(\"BASE_HOOK\")\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script := _block_script(1)
+	var block_code := _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_exactrepeat_blocks.gd"
+	var exact_generated_call := Identity.generated_super_call("_flowblocks_on_ready", "")
+	var ast := _ast_with_entries([
+		{
+			"name": &"ready",
+			"template": "func _ready():",
+			"raw_code": exact_generated_call + "\nlog.append(\"RAW\")",
+			"stmts": ["log.append(\"BLOCK\")"],
+		}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+	var committed_source := _read_text(gen_path)
+	assert_eq(
+		committed_source.count(exact_generated_call),
+		2,
+		"Test setup: generated dispatch and raw code share the same line: %s" % committed_source
+	)
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	var first_source := str(target.get_script().get_source_code())
+	assert_eq(
+		first_source.count(exact_generated_call),
+		2,
+		"First sync must keep one generated dispatch and one raw occurrence: %s" % first_source
+	)
+
+	var apply_res2: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res2["ok"], str(apply_res2.get("errors", [])))
+	var second_source := str(target.get_script().get_source_code())
+	assert_eq(
+		second_source.count(exact_generated_call),
+		2,
+		"Second sync must not add another dispatch: %s" % second_source
+	)
+	target.set("log", [] as Array[String])
+	target.call("_ready")
+	assert_eq(target.get("log"), ["BASE_HOOK", "BASE_HOOK", "RAW", "BLOCK"])
+	root.free()
+
+
+func test_bug1_raw_super_call_does_not_suppress_generated_dispatch() -> void:
+	var user_path := TEST_ROOT + "b1_suppress_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _ready() -> void:\n\tlog.append(\"BASE_READY\")\n"
+			+ "func parent_helper() -> void:\n\tlog.append(\"PARENT_HELPER\")\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_suppress_blocks.gd"
+	var ast := _ast_with_entries([
+		{
+			"name": &"ready",
+			"template": "func _ready():",
+			"raw_code": "super.parent_helper()  # keep-raw\nlog.append(\"RAW\")",
+			"stmts": ["log.append(\"BLOCK\")"],
+		}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+
+	# Add the hook to the handwritten base later without re-saving blocks.
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _ready() -> void:\n\tlog.append(\"BASE_READY\")\n"
+			+ "func parent_helper() -> void:\n\tlog.append(\"PARENT_HELPER\")\n"
+			+ "func _flowblocks_on_ready() -> void:\n\tlog.append(\"BASE_HOOK\")\n"
+		)
+	)
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	var loaded_source := str(target.get_script().get_source_code())
+	assert_true(
+		loaded_source.contains("super.parent_helper()  # keep-raw"),
+		"Developer super call must remain unchanged: %s" % loaded_source
+	)
+	assert_true(
+		loaded_source.contains(Identity.generated_super_call("_flowblocks_on_ready", "")),
+		"Generated hook dispatch must be inserted: %s" % loaded_source
+	)
+	target.call("_ready")
+	assert_eq(
+		target.get("log"),
+		["BASE_READY", "BASE_HOOK", "PARENT_HELPER", "RAW", "BLOCK"]
+	)
+	root.free()
+
+
+func test_bug1_generated_dispatch_updates_while_raw_super_call_stays() -> void:
+	var user_path := TEST_ROOT + "b1_rawkeep_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _flowblocks_on_ready() -> void:\n\tpass\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_rawkeep_blocks.gd"
+	var ast := _ast_with_entries([
+		{
+			"name": &"ready",
+			"template": "func _ready():",
+			"raw_code": "super._flowblocks_on_ready()  # keep-me\nlog.append(\"RAW\")",
+			"stmts": ["log.append(\"BLOCK\")"],
+		},
+		{"name": &"process", "template": "func _process(delta):", "stmts": ["log.append(\"BLOCK_PROC\")"]},
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+
+	# Add _process() to the handwritten base later without re-saving blocks.
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _flowblocks_on_ready() -> void:\n\tpass\n"
+			+ "func _process(delta) -> void:\n\tlog.append(\"USER_PROC\")\n"
+		)
+	)
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	var loaded_source := str(target.get_script().get_source_code())
+	assert_true(
+		loaded_source.contains("super._process(delta) %s" % Identity.GENERATED_SUPER_MARKER),
+		"Generated dispatch for _process must be added with its marker: %s" % loaded_source
+	)
+	assert_true(
+		loaded_source.contains("super._flowblocks_on_ready()  # keep-me"),
+		"Developer-authored super call must stay unchanged: %s" % loaded_source
+	)
+	target.call("_ready")
+	target.call("_process", 0.016)
+	assert_eq(target.get("log"), ["RAW", "BLOCK", "USER_PROC", "BLOCK_PROC"])
+	root.free()
+
+
+func test_bug1_older_unmarked_generated_file_with_manual_edit_warns_and_stays() -> void:
+	var user_path := TEST_ROOT + "b1_oldmanual_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _ready() -> void:\n\tlog.append(\"USER\")\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_oldmanual_blocks.gd"
+	var ast := _ast_with_entries([
+		{"name": &"ready", "template": "func _ready():", "stmts": ["log.append(\"BLOCK\")"]}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+
+	# Simulate an older generated file without markers, then edit its lifecycle code.
+	_strip_markers_from_generated_file(gen_path)
+	var older_source := _read_text(gen_path)
+	assert_false(older_source.contains(Identity.GENERATED_SUPER_MARKER))
+	assert_true(older_source.contains("super._ready()"))
+	var edited_source := older_source.replace(
+		"func _flowblocks_on_ready() -> void:\n",
+		"func _flowblocks_on_ready() -> void:\n\tlog.append(\"HAND_EDIT\")\n"
+	)
+	assert_true(edited_source != older_source)
+	_write_text(gen_path, edited_source)
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	assert_gt(apply_res.get("warnings", []).size(), 0, "Manual edit of an older generated file must warn")
+	assert_eq(_read_text(gen_path), edited_source, "Runtime apply must not overwrite the edited file")
+	root.free()
 
 
 func test_bug1_stale_manually_edited_generated_file_warns_and_is_not_overwritten() -> void:

@@ -8,6 +8,7 @@ const FORMAT_VERSION := 1
 const GENERATED_ROOT := "res://generated/flowblocks/"
 const ADOPTED_BASE_SUFFIX := "_adopted_base.gd"
 const LEGACY_TRAILING_NEWLINE_COUNTS := [1, 2, 3]
+const GENERATED_SUPER_MARKER := "# @flowblocks-generated-super"
 const ERROR_SYMLINK_NOT_ALLOWED := "symlink_not_allowed"
 const ERROR_PATH_RESOLUTION_FAILED := "path_resolution_failed"
 const ERROR_SYMLINK_CHECKS_UNSUPPORTED := "symlink_checks_unsupported"
@@ -63,6 +64,10 @@ static func top_generated_script(script):
 		else:
 			current = null
 	return null
+
+
+static func generated_super_call(method_name: String, args: String) -> String:
+	return "super.%s(%s) %s" % [method_name, args, GENERATED_SUPER_MARKER]
 
 
 static func make_source(body: String, source_id: String) -> String:
