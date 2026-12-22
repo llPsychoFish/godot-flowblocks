@@ -13,6 +13,9 @@ const ManagedFunctionBaseline = preload("res://addons/block_code/script_coexiste
 const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 
+static var _known_disk_sources: Dictionary = {}
+
+
 static func generate_for_block_code(
 	block_code_node,
 	block_script = null,
@@ -829,6 +832,8 @@ static func apply_runtime(
 	var expected_body_hash := _expected_body_hash(source)
 	var mode := int(plan.get("mode", Planner.Mode.LEGACY))
 	var synced_in_memory := false
+	var unsynced_source := source
+	var unsynced_body_hash := expected_body_hash
 	var warned_user_modified := false
 
 	# Option A1: keep super() calls in sync with the live handwritten base script
@@ -837,7 +842,7 @@ static func apply_runtime(
 	if mode == Planner.Mode.VISUAL_ON_TOP:
 		var base_script = _base_script_for_mode(target, mode)
 		if base_script != null:
-			_reload_base_script_chain_from_disk(base_script)
+			_prepare_base_script_chain(base_script, result)
 			var live_base_methods: Array[String] = Planner.collect_base_method_names(base_script)
 			var synced_source := _sync_super_calls_in_generated_source(
 				source, live_base_methods, block_script
@@ -866,6 +871,20 @@ static func apply_runtime(
 			+ "regenerating it.") % generated_path
 		)
 
+	var validation: Dictionary = {}
+	if synced_in_memory:
+		validation = Validator.validate_source(source)
+		if not bool(validation.get("ok", false)):
+			_add_runtime_warning(
+				result,
+				("Could not compile the in-memory super() update for generated script '%s'. "
+				+ "FlowBlocks kept the previous generated script. Save the handwritten script to update it.") % generated_path
+			)
+			source = unsynced_source
+			expected_body_hash = unsynced_body_hash
+			synced_in_memory = false
+			validation = {}
+
 	if (not synced_in_memory) and script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
 		result["ok"] = true
 		result["skipped"] = true
@@ -873,7 +892,8 @@ static func apply_runtime(
 		result["path"] = generated_path
 		return result
 
-	var validation: Dictionary = Validator.validate_source(source)
+	if validation.is_empty():
+		validation = Validator.validate_source(source)
 	result["validation"] = validation
 	if not bool(validation.get("ok", false)):
 		result["errors"] = validation.get("errors", [])
@@ -976,7 +996,29 @@ static func _expected_body_hash(source: String) -> String:
 	return str(parsed.get("body_hash", ""))
 
 
-static func _reload_base_script_chain_from_disk(base_script) -> void:
+# Record a baseline only when the live source matches the file on disk. Never
+# guess a baseline for a script first seen with unsaved edits.
+static func _record_base_chain_disk_snapshots(base_script) -> void:
+	var current = base_script
+	var visited := {}
+	while current != null:
+		var instance_id: int = current.get_instance_id()
+		if visited.has(instance_id):
+			break
+		visited[instance_id] = true
+		if current is GDScript:
+			var path := str(current.resource_path).strip_edges()
+			if not path.is_empty() and FileAccess.file_exists(path):
+				var disk_source := FileAccess.get_file_as_string(path)
+				if disk_source == str(current.get_source_code()):
+					_known_disk_sources[path] = disk_source
+		if current.has_method("get_base_script"):
+			current = current.get_base_script()
+		else:
+			current = null
+
+
+static func _prepare_base_script_chain(base_script, result: Dictionary = {}) -> void:
 	var chain: Array = []
 	var current = base_script
 	var visited := {}
@@ -990,7 +1032,7 @@ static func _reload_base_script_chain_from_disk(base_script) -> void:
 			current = current.get_base_script()
 		else:
 			current = null
-	# Reload deepest ancestor first so subclasses immediately observe updated methods.
+	# Process deepest ancestor first so subclasses immediately observe updated methods.
 	chain.reverse()
 	for script in chain:
 		if not (script is GDScript):
@@ -999,9 +1041,54 @@ static func _reload_base_script_chain_from_disk(base_script) -> void:
 		if path.is_empty() or not FileAccess.file_exists(path):
 			continue
 		var disk_source := FileAccess.get_file_as_string(path)
-		if disk_source != script.get_source_code():
-			script.set_source_code(disk_source)
-			script.reload(true)
+		var memory_source := str(script.get_source_code())
+		if disk_source == memory_source:
+			_known_disk_sources[path] = disk_source
+			continue
+		if not _known_disk_sources.has(path):
+			_add_runtime_warning(
+				result,
+				("Script '%s' differs from the file on disk. FlowBlocks kept the in-memory "
+				+ "version because it cannot tell whether the file or the script was edited.") % path
+			)
+			continue
+		var known_source := str(_known_disk_sources[path])
+		if disk_source == known_source:
+			# The file is unchanged. The in-memory source is an unsaved edit: keep it.
+			continue
+		if memory_source != known_source:
+			_add_runtime_warning(
+				result,
+				("Script '%s' changed both in memory and on disk. FlowBlocks kept the "
+				+ "in-memory version and did not reload the file.") % path
+			)
+			continue
+		if _reload_script_source(script, path, disk_source, memory_source, result):
+			_known_disk_sources[path] = disk_source
+
+
+static func _reload_script_source(
+	script, path: String, disk_source: String, previous_source: String, result: Dictionary
+) -> bool:
+	script.set_source_code(disk_source)
+	var reload_error: Error = script.reload(true)
+	if reload_error == OK:
+		return true
+	script.set_source_code(previous_source)
+	var restore_error: Error = script.reload(true)
+	if restore_error != OK:
+		_add_runtime_warning(
+			result,
+			("External edit to '%s' failed to compile, and restoring the previous "
+			+ "in-memory source also failed (%s).") % [path, error_string(restore_error)]
+		)
+		return false
+	_add_runtime_warning(
+		result,
+		("External edit to '%s' failed to compile and was ignored. FlowBlocks kept the "
+		+ "previous in-memory version.") % path
+	)
+	return false
 
 
 static func _add_runtime_warning(result: Dictionary, message: String) -> void:
@@ -1261,6 +1348,7 @@ static func build_generation_context(
 ) -> GenerationContext:
 	var mode := int(plan.get("mode", Planner.Mode.DIRECT))
 	var base_script = _base_script_for_mode(target, mode)
+	_record_base_chain_disk_snapshots(base_script)
 	var base_method_names: Array[String] = Planner.collect_base_method_names(base_script)
 	var signal_signatures := {}
 	for signal_name in _requested_signals(ast_list):

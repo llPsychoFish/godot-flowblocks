@@ -416,6 +416,249 @@ func test_bug1_preserves_exports_signals_and_onready_across_swap() -> void:
 	assert_eq(target.get("log"), ["USER:42", "BLOCK:42"])
 
 
+func test_bug1_runtime_sync_preserves_unsaved_in_memory_base_edit() -> void:
+	var user_path := TEST_ROOT + "b1_unsaved_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _ready() -> void:\n\tlog.append(\"USER_OLD\")\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_unsaved_blocks.gd"
+	var ast := _ast_with_entries([
+		{"name": &"ready", "template": "func _ready():", "stmts": ["log.append(\"BLOCK\")"]}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+
+	var live_base = target.get_script().get_base_script()
+	assert_not_null(live_base)
+	assert_eq(str(live_base.resource_path), user_path)
+	var edited_source := (
+		"extends Node2D\nvar log: Array[String] = []\n"
+		+ "func _ready() -> void:\n\tlog.append(\"USER_NEW\")\n"
+	)
+	live_base.set_source_code(edited_source)
+	assert_eq(live_base.reload(true), OK, "Test setup: in-memory reload must succeed")
+	assert_true(_read_text(user_path).contains("USER_OLD"), "Test setup: file on disk must stay old")
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	assert_eq(
+		str(live_base.get_source_code()),
+		edited_source,
+		"Unsaved in-memory base source must not be overwritten from disk"
+	)
+	assert_true(_read_text(user_path).contains("USER_OLD"), "Runtime apply must not write base files")
+	target.call("_ready")
+	assert_eq(target.get("log"), ["USER_NEW", "BLOCK"])
+	root.free()
+
+
+func test_bug1_runtime_sync_first_encounter_with_unsaved_edit_keeps_memory_and_warns() -> void:
+	var user_path := TEST_ROOT + "b1_first_unsaved_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _ready() -> void:\n\tlog.append(\"USER_OLD\")\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_first_unsaved_blocks.gd"
+	var ast := _ast_with_entries([
+		{"name": &"ready", "template": "func _ready():", "stmts": ["log.append(\"BLOCK\")"]}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+
+	var live_base = target.get_script().get_base_script()
+	assert_not_null(live_base)
+	assert_true(Applier._known_disk_sources.has(user_path))
+	Applier._known_disk_sources.erase(user_path)
+	var edited_source := (
+		"extends Node2D\nvar log: Array[String] = []\n"
+		+ "func _ready() -> void:\n\tlog.append(\"USER_FIRST\")\n"
+	)
+	live_base.set_source_code(edited_source)
+	assert_eq(live_base.reload(true), OK, "Test setup: in-memory reload must succeed")
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	assert_gt(apply_res.get("warnings", []).size(), 0, "Ambiguous first encounter must warn")
+	assert_eq(str(live_base.get_source_code()), edited_source)
+	assert_true(_read_text(user_path).contains("USER_OLD"))
+	target.call("_ready")
+	assert_eq(target.get("log"), ["USER_FIRST", "BLOCK"])
+	root.free()
+
+
+func test_bug1_runtime_sync_preserves_unsaved_in_memory_base_edit_adding_method() -> void:
+	var user_path := TEST_ROOT + "b1_unsaved_add_user.gd"
+	_write_text(user_path, "extends Node2D\nvar log: Array[String] = []\n")
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_unsaved_add_blocks.gd"
+	var ast := _ast_with_entries([
+		{"name": &"ready", "template": "func _ready():", "stmts": ["log.append(\"BLOCK\")"]}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+
+	var live_base = target.get_script().get_base_script()
+	assert_not_null(live_base)
+	var previous_script = target.get_script()
+	var edited_source := (
+		"extends Node2D\nvar log: Array[String] = []\n"
+		+ "func _ready() -> void:\n\tlog.append(\"USER\")\n"
+	)
+	live_base.set_source_code(edited_source)
+	assert_eq(live_base.reload(true), OK, "Test setup: in-memory reload must succeed")
+	assert_false(_read_text(user_path).contains("_ready"), "Test setup: file on disk must stay old")
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	assert_gt(apply_res.get("warnings", []).size(), 0, "Fallback must warn when sync cannot compile")
+	assert_eq(target.get_script(), previous_script, "Fallback must keep the previous generated script attached")
+	assert_eq(str(target.get_script().resource_path), gen_path)
+	assert_true(target.has_method("_ready"))
+	assert_eq(
+		str(live_base.get_source_code()),
+		edited_source,
+		"Unsaved in-memory base source must not be overwritten from disk"
+	)
+	assert_false(_read_text(user_path).contains("_ready"), "Runtime apply must not write base files")
+	target.call("_ready")
+	assert_eq(target.get("log"), ["BLOCK"])
+	root.free()
+
+
+func test_bug1_runtime_sync_keeps_memory_when_memory_and_disk_both_change() -> void:
+	var user_path := TEST_ROOT + "b1_conflict_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _ready() -> void:\n\tlog.append(\"USER_OLD\")\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_conflict_blocks.gd"
+	var ast := _ast_with_entries([
+		{"name": &"ready", "template": "func _ready():", "stmts": ["log.append(\"BLOCK\")"]}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+
+	var live_base = target.get_script().get_base_script()
+	assert_not_null(live_base)
+	var memory_source := (
+		"extends Node2D\nvar log: Array[String] = []\n"
+		+ "func _ready() -> void:\n\tlog.append(\"USER_MEM\")\n"
+	)
+	var disk_source := (
+		"extends Node2D\nvar log: Array[String] = []\n"
+		+ "func _ready() -> void:\n\tlog.append(\"USER_DISK\")\n"
+	)
+	live_base.set_source_code(memory_source)
+	assert_eq(live_base.reload(true), OK, "Test setup: in-memory reload must succeed")
+	_write_text(user_path, disk_source)
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	var warned_conflict := false
+	for warning in apply_res.get("warnings", []):
+		if str(warning).contains("changed both in memory and on disk"):
+			warned_conflict = true
+	assert_true(warned_conflict, str(apply_res.get("warnings", [])))
+	assert_eq(str(live_base.get_source_code()), memory_source)
+	assert_eq(_read_text(user_path), disk_source)
+	target.call("_ready")
+	assert_eq(target.get("log"), ["USER_MEM", "BLOCK"])
+	root.free()
+
+
+func test_bug1_runtime_sync_ignores_invalid_external_base_edit_and_warns() -> void:
+	var user_path := TEST_ROOT + "b1_invalid_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _ready() -> void:\n\tlog.append(\"USER\")\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script = _block_script(1)
+	var block_code = _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_invalid_blocks.gd"
+	var ast := _ast_with_entries([
+		{"name": &"ready", "template": "func _ready():", "stmts": ["log.append(\"BLOCK\")"]}
+	])
+	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
+
+	var live_base = target.get_script().get_base_script()
+	assert_not_null(live_base)
+	var valid_source := str(live_base.get_source_code())
+	_write_text(user_path, "extends Node2D\nfunc _ready(:\n")
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	assert_gt(apply_res.get("warnings", []).size(), 0, "Invalid external edit must warn")
+	assert_eq(
+		str(live_base.get_source_code()),
+		valid_source,
+		"Invalid external edit must not replace the live base source"
+	)
+	assert_true(live_base.can_instantiate(), "Restored base script must stay usable")
+	target.call("_ready")
+	assert_eq(target.get("log"), ["USER", "BLOCK"])
+
+	# A later valid disk edit must still be picked up.
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _ready() -> void:\n\tlog.append(\"USER_VALID\")\n"
+		)
+	)
+	target.set("log", [] as Array[String])
+	var apply_res2: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res2["ok"], str(apply_res2.get("errors", [])))
+	target.call("_ready")
+	assert_eq(target.get("log"), ["USER_VALID", "BLOCK"])
+	root.free()
+
+
 func _rewrite_generated_body_without_marker(gen_path: String) -> void:
 	var parsed := Identity.parse_header(_read_text(gen_path))
 	var kept: Array[String] = []
