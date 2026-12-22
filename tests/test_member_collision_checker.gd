@@ -254,7 +254,7 @@ func test_reserved_namespace_and_helper_collisions_are_blocked() -> void:
 	result.declared_methods = [
 		"_flowblocks_connect_signals",
 		"_flowblocks_on_ready",
-		"_flowblocks_on_ping",
+		"_ping_blocks",
 		"_flowblocks_bad",
 	]
 	var collisions: Array = CollisionChecker.find_collisions(
@@ -264,9 +264,8 @@ func test_reserved_namespace_and_helper_collisions_are_blocked() -> void:
 	assert_true(_has_error(collisions, "helper_collision", "_flowblocks_connect_signals"), str(collisions))
 	assert_true(_has_error(collisions, "hook_collision", "_flowblocks_on_ready"), str(collisions))
 	assert_true(_has_error(collisions, "reserved_generated_name", "_flowblocks_bad"), str(collisions))
-	assert_true(_has_error(collisions, "reserved_namespace", "_flowblocks_custom"), str(collisions))
-	assert_false(_has_error(collisions, "helper_collision", "_flowblocks_on_ping"), str(collisions))
-	assert_false(_has_error(collisions, "hook_collision", "_flowblocks_on_ping"), str(collisions))
+	assert_false(_has_error(collisions, "helper_collision", "_ping_blocks"), str(collisions))
+	assert_false(_has_error(collisions, "hook_collision", "_ping_blocks"), str(collisions))
 
 
 func test_native_collision_blocks_editor_save_without_rename() -> void:

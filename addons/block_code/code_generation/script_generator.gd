@@ -224,7 +224,7 @@ static func generate_coexistence_script(
 		for signal_name in sorted_signals:
 			if not signal_hooks.has(signal_name):
 				continue
-			var hook_name := "_flowblocks_on_%s" % signal_name
+			var hook_name := "_%s_blocks" % signal_name
 			connect_body += "\tif has_signal(\"%s\") and not is_connected(\"%s\", %s):\n" % [
 				signal_name, signal_name, hook_name
 			]
@@ -278,17 +278,28 @@ static func generate_coexistence_script(
 			continue
 		var args: Array = signal_hooks[signal_name]
 		var args_declaration := _format_arguments_declaration(args)
-		var hook_name := "_flowblocks_on_%s" % signal_name
+		var hook_name := "_%s_blocks" % signal_name
+		var user_hook_name := "_flowblocks_on_%s" % signal_name
 		result.declared_methods.append(hook_name)
-		var super_call := ""
-		if base_methods.has(hook_name):
-			super_call = Identity.generated_super_call(hook_name, _format_arguments_names(args))
+		# Call the user's base hook through has_method()/call() so the engine
+		# handles signal arity and the generated method compiles whatever the
+		# base defines, even when the user adds the hook later.
+		var call_args := _format_arguments_names(args)
+		var call_line := "\t\tcall(\"%s\")\n" % user_hook_name
+		if not call_args.is_empty():
+			call_line = "\t\tcall(\"%s\", %s)\n" % [user_hook_name, call_args]
+		var dispatch := ""
+		dispatch += "\tif has_method(\"%s\"):\n" % user_hook_name
+		dispatch += call_line
 		var header := "func %s(%s) -> void:" % [hook_name, args_declaration]
+		var hook_body := dispatch
+		for child in signal_children[signal_name]:
+			hook_body += child.get_code(1)
+		if hook_body.is_empty():
+			hook_body = "\tpass\n"
 		sections.append({
 			"id": ScriptSectionLayout.hook_section_id(hook_name),
-			"text": _function_section(
-				header, _hook_body(signal_children[signal_name], super_call)
-			),
+			"text": _function_section(header, hook_body),
 		})
 
 	for method_entry in custom_methods:

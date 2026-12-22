@@ -130,21 +130,21 @@ func test_base_super_calls_and_signal_connections() -> void:
 		("func _flowblocks_on_ready() -> void:\n\tsuper._flowblocks_on_ready() %s\n\tprint('Ready')\n" % marker)
 	))
 	assert_true(result.source.contains(
-		("func _flowblocks_on_body_entered(body: Node2D) -> void:\n\tsuper._flowblocks_on_body_entered(body) %s\n\tprint('Body')\n" % marker)
+		"func _body_entered_blocks(body: Node2D) -> void:\n\tif has_method(\"_flowblocks_on_body_entered\"):\n\t\tcall(\"_flowblocks_on_body_entered\", body)\n\tprint('Body')\n"
 	))
 	assert_true(result.source.contains(
-		("func _flowblocks_on_ping(value: int) -> void:\n\tsuper._flowblocks_on_ping(value) %s\n\tprint('Ping')\n" % marker)
+		"func _ping_blocks(value: int) -> void:\n\tif has_method(\"_flowblocks_on_ping\"):\n\t\tcall(\"_flowblocks_on_ping\", value)\n\tprint('Ping')\n"
 	))
 	assert_true(result.source.contains(
-		"if has_signal(\"body_entered\") and not is_connected(\"body_entered\", _flowblocks_on_body_entered):"
+		"if has_signal(\"body_entered\") and not is_connected(\"body_entered\", _body_entered_blocks):"
 	))
 	assert_true(result.source.contains(
-		"connect(\"body_entered\", _flowblocks_on_body_entered)"
+		"connect(\"body_entered\", _body_entered_blocks)"
 	))
 	assert_true(result.source.contains(
-		"if has_signal(\"ping\") and not is_connected(\"ping\", _flowblocks_on_ping):"
+		"if has_signal(\"ping\") and not is_connected(\"ping\", _ping_blocks):"
 	))
-	assert_true(result.source.contains("connect(\"ping\", _flowblocks_on_ping)"))
+	assert_true(result.source.contains("connect(\"ping\", _ping_blocks)"))
 	assert_lt(
 		result.source.find("has_signal(\"body_entered\")"),
 		result.source.find("has_signal(\"ping\")")
@@ -166,7 +166,7 @@ func test_multiple_entries_for_one_event_combine() -> void:
 	var result = ScriptGenerator.generate_coexistence_script(list, _block_script(), context)
 	assert_true(not result.has_errors(), str(result.errors))
 	assert_eq(result.source.count("func _flowblocks_on_ready()"), 1)
-	assert_eq(result.source.count("func _flowblocks_on_ping("), 1)
+	assert_eq(result.source.count("func _ping_blocks("), 1)
 	assert_eq(result.source.count("connect(\"ping\""), 1)
 	assert_lt(result.source.find("print('First')"), result.source.find("print('Second')"))
 	assert_lt(result.source.find("print('PingOne')"), result.source.find("print('PingTwo')"))

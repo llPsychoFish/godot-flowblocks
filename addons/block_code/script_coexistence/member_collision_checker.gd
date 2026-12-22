@@ -16,6 +16,11 @@ static func find_collisions(context, block_script, generation_result) -> Array:
 	var custom_methods: Dictionary = generated["custom_methods"]
 	var handled_base_names := {}
 	var seen := {}
+	var signal_hooks = generation_result.get("signal_hooks")
+	var user_signal_hook_names := {}
+	if signal_hooks is Dictionary:
+		for signal_name in signal_hooks:
+			user_signal_hook_names["_flowblocks_on_%s" % str(signal_name)] = true
 	var managed_bridge_state := _collect_managed_bridge_state(context, block_script)
 	var managed_bridge_names: Dictionary = managed_bridge_state.get("names", {})
 	var managed_bridge_validation: Dictionary = managed_bridge_state.get("validation", {})
@@ -146,7 +151,7 @@ static func find_collisions(context, block_script, generation_result) -> Array:
 				continue
 			if kind == "methods" and managed_bridge_names.has(name):
 				continue
-			if kind == "methods" and hooks.has(name):
+			if kind == "methods" and (hooks.has(name) or user_signal_hook_names.has(name)):
 				continue
 			if kind == "methods" and name.begins_with(BridgeGenerator.BRIDGE_PREFIX):
 				_add_error(
@@ -421,7 +426,7 @@ static func _collect_generated_members(block_script, generation_result) -> Dicti
 	var signal_hooks = generation_result.get("signal_hooks")
 	if signal_hooks is Dictionary:
 		for signal_name in signal_hooks:
-			hooks["_flowblocks_on_%s" % str(signal_name)] = true
+			hooks["_%s_blocks" % str(signal_name)] = true
 
 	var helpers := {}
 	if (
