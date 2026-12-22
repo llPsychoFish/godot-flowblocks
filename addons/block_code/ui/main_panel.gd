@@ -175,10 +175,34 @@ func _on_delete_node_button_pressed():
 		return
 
 	var dialog = ConfirmationDialog.new()
-	var text_format: String = 'Delete block code ("{node}") for "{parent}"?'
-	dialog.dialog_text = text_format.format({"node": _context.block_code_node.name, "parent": _context.parent_node.name})
+	dialog.dialog_text = _build_delete_dialog_text(_context.block_code_node)
 	EditorInterface.popup_dialog_centered(dialog)
 	dialog.connect("confirmed", _on_delete_dialog_confirmed.bind(_context.block_code_node))
+
+
+func _build_delete_dialog_text(block_code_node: BlockCode) -> String:
+	var parent_node = block_code_node.get_parent()
+	var parent_name := str(parent_node.name) if parent_node != null else ""
+	var text_format: String = 'Delete block code ("{node}") for "{parent}"?'
+	var text := text_format.format({"node": block_code_node.name, "parent": parent_name})
+	if parent_node != null:
+		var parent_script = parent_node.get_script()
+		if (
+			parent_script != null
+			and not GeneratedScriptIdentity.is_generated_script(parent_script)
+		):
+			var generated_base = GeneratedScriptIdentity.top_generated_script(parent_script)
+			if generated_base != null:
+				var gen_path := str(generated_base.resource_path)
+				if gen_path.is_empty() and block_code_node.block_script != null:
+					gen_path = str(block_code_node.block_script.generated_script_path)
+				text += (
+					"\n\nWarning: \"%s\" has a handwritten script that extends the generated script"
+					+ " (\"%s\"). Deleting this BlockCode node will NOT detach your script or delete"
+					+ " the generated file, so the block code WILL KEEP RUNNING until you change"
+					+ " your script's extends line."
+				) % [parent_name, gen_path]
+	return text
 
 
 func _on_advanced_checkbox_toggled(is_advanced: bool):
@@ -187,18 +211,47 @@ func _on_advanced_checkbox_toggled(is_advanced: bool):
 
 
 func _on_delete_dialog_confirmed(block_code_node: BlockCode):
+	_delete_block_code_with_undo(block_code_node, undo_redo)
+
+
+func _delete_block_code_with_undo(block_code_node: BlockCode, target_undo_redo) -> void:
 	var parent_node = block_code_node.get_parent()
 
 	if not parent_node:
 		return
 
-	undo_redo.create_action("Delete %s's block code script" % parent_node.name, UndoRedo.MERGE_DISABLE, parent_node)
-	undo_redo.add_do_property(block_code_node, "owner", null)
-	undo_redo.add_do_method(parent_node, "remove_child", block_code_node)
-	undo_redo.add_undo_method(parent_node, "add_child", block_code_node)
-	undo_redo.add_undo_property(block_code_node, "owner", block_code_node.owner)
-	undo_redo.add_undo_reference(block_code_node)
-	undo_redo.commit_action()
+	var block_script = block_code_node.block_script
+	var previous_script = parent_node.get_script()
+
+	target_undo_redo.create_action("Delete %s's block code script" % parent_node.name, UndoRedo.MERGE_DISABLE, parent_node)
+	target_undo_redo.add_do_property(block_code_node, "owner", null)
+	target_undo_redo.add_do_method(parent_node, "remove_child", block_code_node)
+	target_undo_redo.add_undo_method(parent_node, "add_child", block_code_node)
+	target_undo_redo.add_undo_property(block_code_node, "owner", block_code_node.owner)
+	target_undo_redo.add_undo_reference(block_code_node)
+
+	# Only detach when the FlowBlocks-generated script itself is on top
+	# (VISUAL_ON_TOP or DIRECT). Leave USER_EXTENDS_GENERATED and unrelated
+	# handwritten scripts attached. Never delete the generated file here.
+	if previous_script != null and GeneratedScriptIdentity.is_generated_script(previous_script):
+		var restore_script = previous_script.get_base_script()
+		if restore_script == null and block_script != null:
+			var base_path := str(block_script.generated_base_script_path)
+			if not base_path.is_empty():
+				var loaded = ResourceLoader.load(base_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+				if loaded != null:
+					restore_script = loaded
+		var saved_properties: Dictionary = ScriptCoexistenceApplier._snapshot_script_properties(parent_node)
+		target_undo_redo.add_do_method(parent_node, "set_script", restore_script)
+		target_undo_redo.add_do_method(
+			ScriptCoexistenceApplier, "_restore_script_properties", parent_node, saved_properties
+		)
+		target_undo_redo.add_undo_method(parent_node, "set_script", previous_script)
+		target_undo_redo.add_undo_method(
+			ScriptCoexistenceApplier, "_restore_script_properties", parent_node, saved_properties
+		)
+
+	target_undo_redo.commit_action()
 
 
 func _try_migration():

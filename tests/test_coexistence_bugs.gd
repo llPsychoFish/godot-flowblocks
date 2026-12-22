@@ -450,6 +450,49 @@ func test_bug1_stale_manually_edited_generated_file_warns_and_is_not_overwritten
 # =============================================================================
 
 
+class FakeEditorUndoRedo:
+	extends RefCounted
+	const _NO_ARG := &"__flowblocks_no_arg__"
+	var _ur := UndoRedo.new()
+
+	func create_action(name: String, merge_mode := UndoRedo.MERGE_DISABLE, _context: Object = null) -> void:
+		_ur.create_action(name, merge_mode)
+
+	func add_do_property(object: Object, property: StringName, value: Variant) -> void:
+		_ur.add_do_property(object, property, value)
+
+	func add_undo_property(object: Object, property: StringName, value: Variant) -> void:
+		_ur.add_undo_property(object, property, value)
+
+	func add_do_method(object: Object, method: StringName, arg0 = _NO_ARG, arg1 = _NO_ARG) -> void:
+		if not (arg1 is StringName and arg1 == _NO_ARG):
+			_ur.add_do_method(Callable(object, method).bind(arg0, arg1))
+		elif not (arg0 is StringName and arg0 == _NO_ARG):
+			_ur.add_do_method(Callable(object, method).bind(arg0))
+		else:
+			_ur.add_do_method(Callable(object, method))
+
+	func add_undo_method(object: Object, method: StringName, arg0 = _NO_ARG, arg1 = _NO_ARG) -> void:
+		if not (arg1 is StringName and arg1 == _NO_ARG):
+			_ur.add_undo_method(Callable(object, method).bind(arg0, arg1))
+		elif not (arg0 is StringName and arg0 == _NO_ARG):
+			_ur.add_undo_method(Callable(object, method).bind(arg0))
+		else:
+			_ur.add_undo_method(Callable(object, method))
+
+	func add_undo_reference(object: Object) -> void:
+		_ur.add_undo_reference(object)
+
+	func commit_action() -> void:
+		_ur.commit_action()
+
+	func undo() -> void:
+		_ur.undo()
+
+	func redo() -> void:
+		_ur.redo()
+
+
 func test_bug2_delete_restores_user_script_keeps_exports_and_undo_redo() -> void:
 	var user_path := TEST_ROOT + "b2_user.gd"
 	_write_text(
@@ -472,7 +515,7 @@ func test_bug2_delete_restores_user_script_keeps_exports_and_undo_redo() -> void
 	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
 	assert_eq(str(target.get_script().resource_path), gen_path)
 
-	var undo_redo := UndoRedo.new()
+	var undo_redo := FakeEditorUndoRedo.new()
 	var panel = MainPanelScript.new()
 	panel.call("_delete_block_code_with_undo", block_code, undo_redo)
 
@@ -499,7 +542,6 @@ func test_bug2_delete_restores_user_script_keeps_exports_and_undo_redo() -> void
 
 	root.free()
 	panel.free()
-	undo_redo.free()
 
 
 func test_bug2_delete_direct_mode_detaches_script_and_undo_redo() -> void:
@@ -515,7 +557,7 @@ func test_bug2_delete_direct_mode_detaches_script_and_undo_redo() -> void:
 	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
 	assert_eq(str(target.get_script().resource_path), gen_path)
 
-	var undo_redo := UndoRedo.new()
+	var undo_redo := FakeEditorUndoRedo.new()
 	var panel = MainPanelScript.new()
 	panel.call("_delete_block_code_with_undo", block_code, undo_redo)
 
@@ -535,7 +577,6 @@ func test_bug2_delete_direct_mode_detaches_script_and_undo_redo() -> void:
 
 	root.free()
 	panel.free()
-	undo_redo.free()
 
 
 func test_bug2_user_extends_generated_keeps_script_and_warns_plainly() -> void:
@@ -565,7 +606,7 @@ func test_bug2_user_extends_generated_keeps_script_and_warns_plainly() -> void:
 	var dialog_text: String = panel.call("_build_delete_dialog_text", block_code)
 	assert_string_contains(dialog_text.to_upper(), "KEEP RUNNING")
 
-	var undo_redo := UndoRedo.new()
+	var undo_redo := FakeEditorUndoRedo.new()
 	panel.call("_delete_block_code_with_undo", block_code, undo_redo)
 
 	assert_eq(str(target.get_script().resource_path), user_path, "Must NOT detach user script that extends generated")
@@ -573,4 +614,3 @@ func test_bug2_user_extends_generated_keeps_script_and_warns_plainly() -> void:
 
 	root.free()
 	panel.free()
-	undo_redo.free()
