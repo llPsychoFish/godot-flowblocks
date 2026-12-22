@@ -77,7 +77,19 @@ handwritten script and uses a generated script under
   never overwritten.
 - At runtime, `BlockCode` applies the existing generated script, or a valid
   inline snapshot when the generated file is missing. Runtime apply does not
-  write generated files.
+  write generated files. It also updates generated `super` calls in memory from
+  the live base script chain, including external edits made before the editor
+  noticed them. Unsaved in-memory edits are kept, and an external edit that
+  does not compile is ignored with a warning.
+- Generated dispatch lines carry a `# @flowblocks-generated-super` marker.
+  Runtime sync changes only marked dispatch lines that do not come from
+  raw-code blocks, and it never rewrites other `super` calls. Generated files
+  made before this marker existed are treated conservatively; save the blocks
+  once in the editor to add the marker. Runtime apply warns about manually
+  edited generated files and does not overwrite them.
+- If a handwritten base script is renamed or moved, FlowBlocks cannot discover
+  the new path at runtime. Save or regenerate the block script after moving or
+  renaming a handwritten script.
 
 **Legacy behavior:** version-0 block scripts without an external generated file
 keep the old inline runtime path. At runtime that legacy path builds GDScript
