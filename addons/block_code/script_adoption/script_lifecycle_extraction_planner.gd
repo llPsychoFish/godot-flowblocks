@@ -24,6 +24,8 @@ const Identity = preload("res://addons/block_code/script_coexistence/generated_s
 const Store = preload("res://addons/block_code/script_adoption/adopted_base_store.gd")
 const Preflight = preload("res://addons/block_code/script_adoption/script_adoption_preflight.gd")
 const AdoptionProvenance = preload("res://addons/block_code/script_adoption/adoption_provenance.gd")
+const LifecycleBridgeRecord = preload("res://addons/block_code/script_adoption/lifecycle_bridge_record.gd")
+const BridgeGenerator = preload("res://addons/block_code/script_adoption/script_lifecycle_bridge_generator.gd")
 const Tokenizer = preload("res://addons/block_code/script_sync/gdscript_tokenizer.gd")
 const Parser = preload("res://addons/block_code/script_sync/gdscript_statement_parser.gd")
 const Splitter = preload("res://addons/block_code/script_sync/managed_function_splitter.gd")
@@ -50,6 +52,7 @@ const ERROR_ADOPTED_BASE_INVALID := "adopted_base_invalid"
 const ERROR_GENERATED_MISMATCH := "generated_mismatch"
 const ERROR_OWNERSHIP_CHAIN_MISMATCH := "ownership_chain_mismatch"
 const ERROR_SOURCE_COVERAGE_INCOMPLETE := "source_coverage_incomplete"
+const ERROR_BRIDGE_OWNERSHIP_INVALID := "bridge_ownership_invalid"
 
 const LIFECYCLE_SPECS := {
 	"_ready": {
@@ -333,6 +336,27 @@ static func plan(
 			"Whole-script source coverage is incomplete for the adopted base script."
 		)
 
+	var bridge_validation := BridgeGenerator.validate_owned_bridges(
+		provenance, base_source, {"base_path": base_path}
+	)
+	if not bool(bridge_validation.get("ok", false)):
+		for bridge_error in bridge_validation.get("errors", []):
+			result["errors"].append(
+				bridge_error.duplicate(true) if bridge_error is Dictionary else bridge_error
+			)
+		var bridge_error_message := "Existing managed bridge ownership is invalid."
+		var validation_errors: Array = bridge_validation.get("errors", [])
+		if not validation_errors.is_empty() and validation_errors[0] is Dictionary:
+			bridge_error_message = str(validation_errors[0].get("message", bridge_error_message))
+		return _fail_result(result, ERROR_BRIDGE_OWNERSHIP_INVALID, bridge_error_message)
+	var existing_bridge_records: Array = bridge_validation.get("records", [])
+	var existing_bridge_names: Array = bridge_validation.get("bridge_names", []).duplicate()
+	result["existing_bridges"] = []
+	for record in existing_bridge_records:
+		if record is LifecycleBridgeRecord:
+			result["existing_bridges"].append(record.to_dict())
+	result["existing_bridge_names"] = existing_bridge_names.duplicate()
+
 	var discovery := _discover_top_level_functions(base_source, parser)
 	var conversion_context := _build_conversion_context(target, block_script)
 	var parent_methods := _collect_parent_script_methods(base_script_obj)
@@ -344,6 +368,11 @@ static func plan(
 	for identifier in _collect_parent_identifiers(base_script_obj):
 		identifiers[identifier] = true
 	var bridge_reserved := {}
+	for existing_bridge_name in existing_bridge_names:
+		var existing_name := str(existing_bridge_name)
+		if not existing_name.is_empty():
+			identifiers[existing_name] = true
+			bridge_reserved[existing_name] = true
 	var bridge_counters := {}
 
 	var functions: Array = []
@@ -359,7 +388,9 @@ static func plan(
 			block_script,
 			identifiers,
 			bridge_reserved,
-			bridge_counters
+			bridge_counters,
+			base_path,
+			actual_base_sha256
 		)
 		functions.append(entry)
 
@@ -453,6 +484,8 @@ static func _base_result() -> Dictionary:
 		"source_id": "",
 		"base_has_bom": false,
 		"selected_functions": [],
+		"existing_bridges": [],
+		"existing_bridge_names": [],
 		"functions": [],
 		"function_by_name": {},
 		"extractable_functions": [],
@@ -926,6 +959,8 @@ static func _plan_function(
 	identifiers: Dictionary,
 	bridge_reserved: Dictionary,
 	bridge_counters: Dictionary,
+	base_path: String = "",
+	base_sha256_before: String = "",
 ) -> Dictionary:
 	var spec: Dictionary = LIFECYCLE_SPECS.get(name, {})
 	var entry := {
@@ -1079,53 +1114,41 @@ static func _plan_function(
 			var local_counters: Dictionary = bridge_counters.duplicate(true)
 			var local_reserved: Dictionary = bridge_reserved.duplicate(true)
 			var planned_bridges: Array = []
-			var newline_style := "\r\n" if base_source.contains("\r\n") else "\n"
+			var newline_style := BridgeGenerator.newline_style_for(base_source)
 			for call_index in range(super_calls.size()):
 				var call: Dictionary = super_calls[call_index]
 				var target_method := str(call.get("method", ""))
-				var bridge_kind := "expression" if bool(call.get("expression_context", false)) else "statement"
-				var bridge_name := _allocate_bridge_name(
+				var bridge_kind := (
+					BridgeGenerator.KIND_EXPRESSION
+					if bool(call.get("expression_context", false))
+					else BridgeGenerator.KIND_STATEMENT
+				)
+				var bridge_name := BridgeGenerator.allocate_name(
 					target_method, identifiers, local_reserved, local_counters
 				)
 				call["bridge_kind"] = bridge_kind
 				call["bridge_name"] = bridge_name
 				var argument_count := int(call.get("argument_count", 0))
-				var parameters: Array = []
-				for argument_index in range(argument_count):
-					parameters.append("arg%d" % argument_index)
-				var parameter_declaration := ", ".join(parameters)
-				var argument_names := ", ".join(parameters)
-				var super_call_text := "super.%s(%s)" % [target_method, argument_names]
-				var body_line := ""
-				if bridge_kind == "expression":
-					body_line = "\treturn %s" % super_call_text
-				else:
-					body_line = "\t%s" % super_call_text
-				var definition_text := "func %s(%s):%s%s%s" % [
+				var record := BridgeGenerator.make_record(
 					bridge_name,
-					parameter_declaration,
+					target_method,
+					bridge_kind,
+					argument_count,
+					name,
+					str(call.get("call_text", "")),
+					str(call.get("arguments", "")),
+					int(call.get("start_offset", 0)),
+					int(call.get("end_offset", 0)),
+					int(call.get("line", 0)),
+					int(call.get("column", 0)),
 					newline_style,
-					body_line,
-					newline_style,
-				]
-				var bridge := {
-					"name": bridge_name,
-					"target_method": target_method,
-					"bridge_kind": bridge_kind,
-					"definition": definition_text,
-					"parameters": parameters,
-					"arguments": str(call.get("arguments", "")),
-					"argument_count": argument_count,
-					"source_function": name,
-					"source_start_offset": int(call.get("start_offset", 0)),
-					"source_end_offset": int(call.get("end_offset", 0)),
-					"line": int(call.get("line", 0)),
-					"column": int(call.get("column", 0)),
-					"super_call": super_call_text,
-					"source_call": str(call.get("call_text", "")),
-				}
+					base_path,
+					base_sha256_before
+				)
+				var bridge: Dictionary = record.to_dict()
+				bridge["record"] = record
 				planned_bridges.append(bridge)
-				call["bridge_definition"] = definition_text
+				call["bridge_definition"] = record.definition
 			var transformed_body := _replace_super_calls(body_source, super_calls)
 			entry["transformed_body"] = transformed_body
 			var transformed_conversion := _conversion_info(transformed_body, conversion_context)
@@ -1143,7 +1166,9 @@ static func _plan_function(
 				))
 			if reasons.is_empty():
 				entry["bridges"] = planned_bridges
-				entry["base_replacement"] = _bridges_source(planned_bridges, newline_style)
+				entry["base_replacement"] = BridgeGenerator.bridges_source(
+					planned_bridges, newline_style
+				)
 				bridge_counters.clear()
 				for key in local_counters.keys():
 					bridge_counters[key] = local_counters[key]
@@ -1318,29 +1343,11 @@ static func _allocate_bridge_name(
 	reserved: Dictionary,
 	counters: Dictionary,
 ) -> String:
-	var suffix := target_method.trim_prefix("_")
-	if suffix.is_empty():
-		suffix = "super"
-	var base_name := "_flowblocks_bridge_%s" % suffix
-	var counter_key := target_method
-	var next_index := int(counters.get(counter_key, 0)) + 1
-	for _attempt in range(100000):
-		var candidate := "%s_%d" % [base_name, next_index]
-		if not identifiers.has(candidate) and not reserved.has(candidate):
-			counters[counter_key] = next_index
-			reserved[candidate] = true
-			return candidate
-		next_index += 1
-	return base_name + "_fallback"
+	return BridgeGenerator.allocate_name(target_method, identifiers, reserved, counters)
 
 
 static func _bridges_source(bridges: Array, newline_style: String) -> String:
-	if bridges.is_empty():
-		return ""
-	var definitions: Array = []
-	for bridge in bridges:
-		definitions.append(str(bridge.get("definition", "")))
-	return newline_style.join(definitions)
+	return BridgeGenerator.bridges_source(bridges, newline_style)
 
 
 static func _scan_super_calls(
