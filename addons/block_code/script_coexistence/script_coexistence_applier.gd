@@ -826,8 +826,34 @@ static func apply_runtime(
 			)
 		source = inline_source
 	var expected_body_hash := _expected_body_hash(source)
+	var mode := int(plan.get("mode", Planner.Mode.LEGACY))
+	var synced_in_memory := false
 
-	if script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
+	# Option A1: keep super() calls in sync with the live handwritten base script
+	# chain (including external edits made before the editor noticed) by compiling
+	# an updated script in memory at runtime without modifying files on disk.
+	if mode == Planner.Mode.VISUAL_ON_TOP:
+		var base_script = _base_script_for_mode(target, mode)
+		if base_script != null:
+			_reload_base_script_chain_from_disk(base_script)
+			var live_base_methods: Array[String] = Planner.collect_base_method_names(base_script)
+			var synced_source := _sync_super_calls_in_generated_source(source, live_base_methods)
+			if not synced_source.is_empty() and synced_source != source:
+				var is_user_modified := bool(file_info.get("user_modified", false))
+				if is_user_modified:
+					var warning := (
+						"FlowBlocks generated script '%s' was manually edited and its super() calls "
+						+ "are out of date with the base script. It was left untouched; review and "
+						+ "regenerate it in the editor (confirmation and backup required)."
+					) % generated_path
+					result["warnings"].append(warning)
+					push_warning(warning)
+				else:
+					source = synced_source
+					expected_body_hash = _expected_body_hash(source)
+					synced_in_memory = true
+
+	if (not synced_in_memory) and script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
 		result["ok"] = true
 		result["skipped"] = true
 		result["applied"] = false
@@ -842,7 +868,6 @@ static func apply_runtime(
 		result["error_text"] = _first_error_message(result["errors"])
 		return result
 
-	var mode := int(plan.get("mode", Planner.Mode.LEGACY))
 	if mode == Planner.Mode.USER_EXTENDS_GENERATED:
 		var previous_script = target.get_script()
 		var previous_properties := _snapshot_script_properties(target)
@@ -874,7 +899,11 @@ static func apply_runtime(
 		result["path"] = generated_path
 		return result
 
-	var loaded_script = _load_script_for_apply(generated_path, source)
+	var loaded_script = (
+		_compile_in_memory_script(source)
+		if synced_in_memory
+		else _load_script_for_apply(generated_path, source)
+	)
 	if loaded_script == null:
 		return _fail(
 			result,
@@ -932,6 +961,131 @@ static func script_matches_mode(
 static func _expected_body_hash(source: String) -> String:
 	var parsed := Identity.parse_header(source)
 	return str(parsed.get("body_hash", ""))
+
+
+static func _reload_base_script_chain_from_disk(base_script) -> void:
+	var chain: Array = []
+	var current = base_script
+	var visited := {}
+	while current != null:
+		var instance_id: int = current.get_instance_id()
+		if visited.has(instance_id):
+			break
+		visited[instance_id] = true
+		chain.append(current)
+		if current.has_method("get_base_script"):
+			current = current.get_base_script()
+		else:
+			current = null
+	# Reload deepest ancestor first so subclasses immediately observe updated methods.
+	chain.reverse()
+	for script in chain:
+		if not (script is GDScript):
+			continue
+		var path := str(script.resource_path).strip_edges()
+		if path.is_empty() or not FileAccess.file_exists(path):
+			continue
+		var disk_source := FileAccess.get_file_as_string(path)
+		if disk_source != script.get_source_code():
+			script.set_source_code(disk_source)
+			script.reload(true)
+
+
+static func _sync_super_calls_in_generated_source(
+	source: String, base_method_names: Array[String]
+) -> String:
+	var parsed := Identity.parse_header(source)
+	if not bool(parsed.get("valid", false)):
+		return ""
+	var source_id := str(parsed.get("source_id", ""))
+	var body := str(parsed.get("body", ""))
+	var base_methods := {}
+	for method_name in base_method_names:
+		base_methods[str(method_name)] = true
+
+	var lines := body.split("\n")
+	var out_lines: Array[String] = []
+	var changed := false
+	var i := 0
+	while i < lines.size():
+		var line := lines[i]
+		out_lines.append(line)
+		var managed := _parse_managed_super_target(line)
+		if managed.is_empty():
+			i += 1
+			continue
+		var method_name := str(managed["method"])
+		var expected_super := "\tsuper.%s(%s)" % [method_name, str(managed["args"])]
+		var should_have := base_methods.has(method_name)
+		var next_index := i + 1
+		var has_super := false
+		if next_index < lines.size():
+			var next_stripped := lines[next_index].strip_edges()
+			if next_stripped.begins_with("super.%s(" % method_name):
+				has_super = true
+		if should_have and not has_super:
+			out_lines.append(expected_super)
+			changed = true
+		elif (not should_have) and has_super:
+			i += 1
+			changed = true
+		elif should_have and has_super:
+			if lines[next_index] != expected_super:
+				out_lines.append(expected_super)
+				changed = true
+			else:
+				out_lines.append(lines[next_index])
+			i += 1
+		i += 1
+
+	if not changed:
+		return source
+	var new_body := "\n".join(out_lines)
+	return Identity.make_source(new_body, source_id)
+
+
+static func _parse_managed_super_target(line: String) -> Dictionary:
+	if not line.begins_with("func "):
+		return {}
+	var open_paren := line.find("(")
+	var close_paren := line.rfind(")")
+	if open_paren == -1 or close_paren <= open_paren:
+		return {}
+	var method_name := line.substr(5, open_paren - 5).strip_edges()
+	var is_lifecycle := (
+		method_name == "_ready"
+		or method_name == "_process"
+		or method_name == "_physics_process"
+	)
+	var is_flowblocks_hook := method_name.begins_with("_flowblocks_on_")
+	if not is_lifecycle and not is_flowblocks_hook:
+		return {}
+	var raw_args := line.substr(open_paren + 1, close_paren - open_paren - 1).strip_edges()
+	var arg_names: Array[String] = []
+	if not raw_args.is_empty():
+		for part in raw_args.split(","):
+			var arg := part.strip_edges()
+			var eq_idx := arg.find("=")
+			if eq_idx != -1:
+				arg = arg.substr(0, eq_idx).strip_edges()
+			var colon_idx := arg.find(":")
+			if colon_idx != -1:
+				arg = arg.substr(0, colon_idx).strip_edges()
+			if not arg.is_empty():
+				arg_names.append(arg)
+	return {
+		"method": method_name,
+		"args": ", ".join(arg_names),
+	}
+
+
+static func _compile_in_memory_script(source: String):
+	var dynamic_script := GDScript.new()
+	dynamic_script.set_source_code(source)
+	var reload_error := dynamic_script.reload()
+	if reload_error != OK:
+		return null
+	return dynamic_script
 
 
 static func _generated_script_matches(
