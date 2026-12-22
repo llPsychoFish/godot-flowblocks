@@ -75,26 +75,51 @@ the handwritten script instead.
 Generated scripts use hooks instead of putting visual logic directly in
 lifecycle methods:
 
-- `_flowblocks_on_ready()`
-- `_flowblocks_on_process(delta)`
-- `_flowblocks_on_physics_process(delta)`
-- `_flowblocks_on_<signal_name>(...)` for signal blocks
+- `_ready_blocks()`
+- `_process_blocks(delta)`
+- `_physics_process_blocks(delta)`
+- `<signal_name>_blocks(...)` for signal blocks
 
-Signal connections happen in `_ready()` before `_flowblocks_on_ready()` and
-target `_flowblocks_on_<signal>` directly. FlowBlocks does not generate `_init()`.
+### Execution order
+
+When the target node enters the tree, execution runs in this order:
+
+1. **Handwritten code** — the user's own `_ready()`, `_process()`, etc. run first.
+2. **Base user hook** — if the user defined a hook method (e.g. `_ready_blocks`),
+   FlowBlocks calls it via `has_method()`/`call()` so the engine handles signal
+   arity and the user can override it without `super()`.
+3. **Blocks** — the generated visual logic runs last, inside the generated hook.
+
+Signal connections are established in `_ready()` before the ready hook fires.
+Generated hooks are named `<signal_name>_blocks` and are connected to the
+target's signals directly. FlowBlocks does not generate `_init()`.
 
 If your handwritten script extends a generated script and overrides a hook,
-call `super._flowblocks_on_*()` to keep the visual logic. For example:
+the generated code calls your hook via `call()` — you do not need `super()`.
+For example:
 
 ```gdscript
-func _flowblocks_on_ready() -> void:
-	super._flowblocks_on_ready()
-	print("Handwritten ready code")
+func _ready_blocks() -> void:
+    print("Handwritten ready code")
 ```
 
 **Raw override limitation:** overriding `_ready()`, `_process()`,
 `_physics_process()`, or `_init()` in a user script without calling `super()`
 bypasses generated setup, signal connections, or hooks.
+
+### Node processing flags
+
+FlowBlocks never forces the processing flag on. It reads/observes the target's
+`process_mode` and `process_priority` in `_ready()` and mirrors them onto the
+BlockCode node so blocks run under the same conditions as the target. A
+handwritten `set_process(false)` in the user's `_ready` keeps blocks off, and
+re-enabling processing resumes them.
+
+### Sibling ordering
+
+When a parent node and its BlockCode child both define lifecycle methods, the
+parent's methods run before the BlockCode's generated hooks. BlockCode nodes
+are placed after siblings in the tree so parent logic executes first.
 
 Legacy version-0 scenes keep the old inline runtime path. Loading a scene does
 not write generated files, and automatic migration is not active yet.
