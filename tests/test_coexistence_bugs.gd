@@ -869,6 +869,86 @@ func test_bug1_exact_generated_dispatch_collision_stays_stable_across_runtime_sy
 	root.free()
 
 
+func test_bug1_multiple_raw_sequences_same_method_keep_generated_dispatch() -> void:
+	var user_path := TEST_ROOT + "b1_multirawwready_user.gd"
+	_write_text(
+		user_path,
+		(
+			"extends Node2D\nvar log: Array[String] = []\n"
+			+ "func _flowblocks_on_ready() -> void:\n\tlog.append(\"BASE_HOOK\")\n"
+		)
+	)
+	var user_script = ResourceLoader.load(user_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var setup := _make_target()
+	var root: Node = setup[0]
+	var target: Node2D = setup[1]
+	target.set_script(user_script)
+
+	var block_script := _block_script(1)
+	var block_code := _add_block_code(target, block_script)
+	var gen_path := TEST_ROOT + "gen/b1_multirawready_blocks.gd"
+	var ready_dispatch := Identity.generated_super_call("_flowblocks_on_ready", "")
+	var spaced_dispatch := (
+		"super._flowblocks_on_ready()   %s" % Identity.GENERATED_SUPER_MARKER
+	)
+	var ast := _ast_with_entries([
+		{
+			"name": &"ready",
+			"template": "func _ready():",
+			"raw_code": ready_dispatch + "\nlog.append(\"RAW_B\")",
+			"stmts": ["log.append(\"BLOCK_B\")"],
+		},
+		{
+			"name": &"ready",
+			"template": "func _ready():",
+			"raw_code": ready_dispatch + "\n" + spaced_dispatch + "\nlog.append(\"RAW_A\")",
+			"stmts": ["log.append(\"BLOCK_A\")"],
+		},
+	])
+	var commit_res := _commit(block_code, block_script, ast, gen_path)
+	assert_true(commit_res["ok"], str(commit_res.get("errors", [])))
+	var committed_source := _read_text(gen_path)
+	assert_eq(
+		committed_source.count(ready_dispatch),
+		3,
+		"Test setup: one generated dispatch and two raw occurrences must exist: %s" % committed_source
+	)
+
+	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
+	var first_source := str(target.get_script().get_source_code())
+	assert_eq(
+		first_source.count(ready_dispatch),
+		3,
+		"Sync must keep one generated dispatch and two raw occurrences: %s" % first_source
+	)
+
+	var apply_res2: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
+	assert_true(apply_res2["ok"], str(apply_res2.get("errors", [])))
+	var second_source := str(target.get_script().get_source_code())
+	assert_eq(
+		second_source.count(ready_dispatch),
+		3,
+		"Second sync must not add another dispatch: %s" % second_source
+	)
+	target.set("log", [] as Array[String])
+	target.call("_ready")
+	assert_eq(
+		target.get("log"),
+		[
+			"BASE_HOOK",
+			"BASE_HOOK",
+			"RAW_B",
+			"BLOCK_B",
+			"BASE_HOOK",
+			"BASE_HOOK",
+			"RAW_A",
+			"BLOCK_A",
+		]
+	)
+	root.free()
+
+
 func test_bug1_raw_super_call_does_not_suppress_generated_dispatch() -> void:
 	var user_path := TEST_ROOT + "b1_suppress_user.gd"
 	_write_text(

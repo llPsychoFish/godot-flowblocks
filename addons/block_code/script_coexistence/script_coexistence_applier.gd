@@ -1185,15 +1185,16 @@ static func _candidate_is_raw_owned(
 ) -> bool:
 	if not (raw_sequences is Array):
 		return false
+	var matched_first := false
 	for sequence in raw_sequences:
 		if not (sequence is Array):
 			continue
 		if sequence.is_empty() or next_stripped != str(sequence[0]):
 			continue
+		matched_first = true
 		if _lines_follow_raw_leading(lines, next_index + 1, sequence):
-			continue
-		return true
-	return false
+			return false
+	return matched_first
 
 
 static func _lines_follow_raw_leading(lines, start_index: int, raw_sequence: Array) -> bool:
