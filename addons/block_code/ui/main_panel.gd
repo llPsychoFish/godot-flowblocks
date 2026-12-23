@@ -155,12 +155,9 @@ func _refresh_generated_status() -> void:
 		return
 	var block_script = _context.block_script
 	var indicator := generated_edit_indicator(block_script)
-	if not indicator.is_empty():
-		_generated_status_label.text = indicator
-		_generated_status_label.visible = true
-		return
-	_generated_status_label.visible = false
-	_generated_status_label.text = ""
+	var status := attached_script_status(block_script, indicator)
+	_generated_status_label.text = status
+	_generated_status_label.visible = not status.is_empty()
 
 
 func _is_sync_entry_available_with_status() -> bool:
@@ -381,9 +378,11 @@ func _update_attached_script_ui() -> void:
 		var generated_path := str(block_script.generated_script_path) if block_script != null else ""
 		_open_generated_script_button.visible = not generated_path.is_empty()
 		_open_generated_script_button.disabled = generated_path.is_empty()
-	if _generated_status_label != null and not base_path.is_empty() and generated_edit_indicator(block_script).is_empty():
-		_generated_status_label.text = "Attached to %s" % base_path
-		_generated_status_label.visible = true
+	if _generated_status_label != null:
+		var indicator := generated_edit_indicator(block_script)
+		var status := attached_script_status(block_script, indicator)
+		_generated_status_label.text = status
+		_generated_status_label.visible = not status.is_empty()
 
 
 func _on_open_user_script_button_pressed() -> void:
@@ -489,10 +488,9 @@ func _confirm_replace_generated_script(
 func _show_save_errors(result: Dictionary) -> void:
 	var messages: Array[String] = []
 	for error in result.get("errors", []):
-		if error is Dictionary:
-			messages.append(str(error.get("message", "")))
-		else:
-			messages.append(str(error))
+		var message := humanize_save_error(error)
+		if not message.is_empty():
+			messages.append(message)
 	if messages.is_empty():
 		messages.append(str(result.get("error_text", "Could not save block script.")))
 	var dialog = AcceptDialog.new()
@@ -613,11 +611,105 @@ func _on_collapse_button_pressed():
 	toggle_collapse()
 
 
+static func attach_preflight(edited_node: Node, scene_root: Node) -> Dictionary:
+	if edited_node == null or scene_root == null:
+		return {"ok": false, "code": "missing_node", "message": "Select a node in a saved scene first."}
+	if str(scene_root.scene_file_path).is_empty():
+		return {
+			"ok": false,
+			"code": "unsaved_scene",
+			"message": "Save the scene before adding FlowBlocks so generated files can be written next to it.",
+		}
+	var script = edited_node.get_script()
+	if script == null:
+		return {"ok": true, "code": "ok", "message": ""}
+	var script_path := str(script.resource_path)
+	if script_path.is_empty():
+		return {
+			"ok": false,
+			"code": "builtin_script",
+			"message": "This node uses a built-in script. Save the script to a .gd file first, then add FlowBlocks.",
+		}
+	if script is GDScript:
+		var source := str(script.get_source_code())
+		if FileAccess.file_exists(script_path):
+			source = FileAccess.get_file_as_string(script_path)
+		var probe := GDScript.new()
+		probe.set_source_code(source)
+		if probe.reload() != OK:
+			return {
+				"ok": false,
+				"code": "script_syntax_error",
+				"message": "Your script %s has a syntax error. Fix the error before adding FlowBlocks." % script_path,
+			}
+	return {"ok": true, "code": "ok", "message": ""}
+
+
+static func attach_info_message(edited_node: Node, scene_path: String) -> String:
+	if edited_node == null:
+		return ""
+	var script = edited_node.get_script()
+	if script == null:
+		return ""
+	var script_path := str(script.resource_path)
+	if script_path.is_empty():
+		return ""
+	var plan: Dictionary = ScriptInheritancePlanner.plan_for_node(edited_node, null, scene_path)
+	var generated_path := str(plan.get("generated_script_path", ""))
+	if generated_path.is_empty():
+		generated_path = GeneratedScriptIdentity.GENERATED_ROOT
+	return "Your script %s stays untouched. FlowBlocks will create %s which extends it." % [
+		script_path, generated_path
+	]
+
+
+static func attached_script_status(block_script, indicator: String = "") -> String:
+	if not indicator.is_empty():
+		return indicator
+	if block_script == null:
+		return ""
+	var base_path := str(block_script.get("generated_base_script_path"))
+	if base_path.is_empty():
+		return ""
+	return "Attached to %s" % base_path
+
+
+static func humanize_save_error(error) -> String:
+	if not (error is Dictionary):
+		return str(error)
+	var code := str(error.get("code", ""))
+	var symbol := str(error.get("symbol", ""))
+	if code in [
+		"variable_collision",
+		"method_collision",
+		"hook_collision",
+		"lifecycle_collision",
+		"helper_collision",
+	] and not symbol.is_empty():
+		return "Your script already defines '%s'. Rename the block variable or method." % symbol
+	return str(error.get("message", ""))
+
+
+func _show_attach_message(title: String, text: String) -> void:
+	if text.is_empty():
+		return
+	var dialog := AcceptDialog.new()
+	dialog.title = title
+	dialog.dialog_text = text
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	EditorInterface.popup_dialog_centered(dialog)
+
+
 func _on_block_canvas_add_block_code():
 	var edited_node: Node = EditorInterface.get_inspector().get_edited_object() as Node
 	var scene_root: Node = EditorInterface.get_edited_scene_root()
 
 	if edited_node == null or scene_root == null:
+		return
+	var preflight := attach_preflight(edited_node, scene_root)
+	if not bool(preflight.get("ok", false)):
+		_show_attach_message("Add FlowBlocks", str(preflight.get("message", "")))
 		return
 
 	var block_code = BlockCode.new()
@@ -634,6 +726,9 @@ func _on_block_canvas_add_block_code():
 	undo_redo.add_undo_property(block_code, "owner", null)
 
 	undo_redo.commit_action()
+	var info := attach_info_message(edited_node, scene_root.scene_file_path)
+	if not info.is_empty():
+		_show_attach_message("Add FlowBlocks", info)
 
 
 func _select_node(node: Node):
