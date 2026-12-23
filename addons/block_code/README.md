@@ -55,38 +55,42 @@ attached.
 
 ### Hybrid
 
-For current (version-1) block scripts in saved scenes, FlowBlocks keeps the
-handwritten script and uses a generated script under
-`res://generated/flowblocks/`:
+For saved scenes with a current block script, FlowBlocks keeps the handwritten
+script and uses a generated script under `res://generated/flowblocks/`:
 
 - If the parent node has a handwritten script, the generated script extends it
   and is attached to the node when you save the scene. The handwritten file and
-  exported properties stay intact.
+  exported properties stay intact. Adding FlowBlocks shows the generated path
+  first, and refuses unsaved scenes, built-in scripts, and scripts with syntax
+  errors with a clear message.
 - If the handwritten script already extends a FlowBlocks generated script, that
   handwritten script stays on top and the generated script below it is updated.
   FlowBlocks does not wrap the chain a second time.
-- Generated hooks are `_flowblocks_on_ready()`, `_flowblocks_on_process(delta)`,
-  `_flowblocks_on_physics_process(delta)`, and
-  `_flowblocks_on_<signal_name>(...)`. Signal connections happen in `_ready()`
-  before `_flowblocks_on_ready()`.
+- Generated format-v2 hooks are `_ready_blocks()`, `_process_blocks(delta)`,
+  `_physics_process_blocks(delta)`, and `_<signal_name>_blocks(...)`. They
+  call the handwritten hook `_flowblocks_on_<name>` through
+  `has_method()`/`call()` when it exists. Signal connections happen in
+  `_flowblocks_connect_signals()` before deferred `_ready_blocks()`.
+- Signals declared in the handwritten script appear in the picker as entry
+  blocks. Methods defined with `define method` blocks are callable from
+  handwritten code with `has_method()`/`call()`.
 - Editor saves are transactional with UndoRedo. Validation and collision checks
-  run before writing or attaching. A failed save leaves the previous generated
-  file, working script, properties, and metadata unchanged.
-- Generated files are machine-owned. Manually edited generated files require
-  confirmation before replacement and keep a backup. Non-generated files are
-  never overwritten.
+  run before writing or attaching, with a human-readable collision message. A
+  failed save leaves the previous generated file, working script, properties,
+  and metadata unchanged.
+- Generated files are machine-owned. If you edit a generated file by hand, the
+  panel shows an indicator. **Sync from GDScript** shows a preview with counts
+  and **Apply**/**Cancel**; Apply replaces only the managed functions (unsupported
+  statements become exact raw-code blocks), keeps a backup, and is one undo
+  step. Handwritten code is never converted. Replacement of a hand-edited file
+  from the normal save path still requires confirmation. Sync needs a format
+  version 2 generated file; for a format version 1 file, the panel and dialog
+  show the steps to regenerate it as version 2.
 - At runtime, `BlockCode` applies the existing generated script, or a valid
   inline snapshot when the generated file is missing. Runtime apply does not
-  write generated files. It also updates generated `super` calls in memory from
-  the live base script chain, including external edits made before the editor
-  noticed them. Unsaved in-memory edits are kept, and an external edit that
-  does not compile is ignored with a warning.
-- Generated dispatch lines carry a `# @flowblocks-generated-super` marker.
-  Runtime sync changes only marked dispatch lines that do not come from
-  raw-code blocks, and it never rewrites other `super` calls. Generated files
-  made before this marker existed are treated conservatively; save the blocks
-  once in the editor to add the marker. Runtime apply warns about manually
-  edited generated files and does not overwrite them.
+  write generated files. It also keeps v1 `super` calls in memory in sync with
+  the live base script chain, warns about manually edited generated files, and
+  never overwrites them.
 - If a handwritten base script is renamed or moved, FlowBlocks cannot discover
   the new path at runtime. Save or regenerate the block script after moving or
   renaming a handwritten script.
@@ -142,7 +146,8 @@ All features below are present in the current code unless marked otherwise.
 - Ready, process, and physics process lifecycle entries.
 - Define and call methods on nodes and groups.
 - Add, remove, and check node groups.
-- Signal entry blocks for `Area2D` and `RigidBody2D` collision events.
+- Signal entry blocks for `Area2D` and `RigidBody2D` collision events, plus
+  signals declared in a node's handwritten script.
 - Node removal and queue-free blocks.
 
 ### Graphics, UI, audio, and spawning
@@ -159,7 +164,7 @@ All features below are present in the current code unless marked otherwise.
 ### GDScript generation and extensibility
 
 - Block scripts save block data inside the scene and write generated GDScript
-  files under `res://generated/flowblocks/` for current version-1 scripts.
+  files under `res://generated/flowblocks/` for current scripts.
 - Generated code can be viewed in the editor before running the scene.
 - Blocks are defined as editable `BlockDefinition` resources under
   `addons/block_code/blocks/`.
@@ -260,12 +265,12 @@ FlowBlocks is in active early development. The format and APIs may change.
   [`docs/MILESTONE_2_DECISIONS.md`](https://github.com/llPsychoFish/godot-flowblocks/blob/dev/docs/MILESTONE_2_DECISIONS.md)
   and
   [`TECHNICAL_AUDIT_REPORT.md`](https://github.com/llPsychoFish/godot-flowblocks/blob/dev/TECHNICAL_AUDIT_REPORT.md).
-- **In progress:** Milestone 3, script coexistence. Generated script identity,
-  file ownership, inheritance planning, lifecycle and signal hooks, validation,
-  transactional editor save/apply, runtime apply, and legacy migration on save
-  are implemented. Exported-game checks remain in progress.
-- **Planned:** safe hybrid workflows, external generated script files, and
-  release verification on Godot 4.6 Windows.
+- **Implemented:** hybrid workflows on saved scenes, format-v2 generated
+  hooks, sync from edited generated GDScript back into blocks with preview,
+  backup, undo and raw-code preservation, attach guards and collision messages
+  for existing scripts, and handwritten-script signal/method interop.
+- **Remaining:** editor-GUI manual verification (see `MANUAL_TESTS.md`), exported
+  game checks, and release verification on Godot 4.6 Windows.
 
 The full technical plan is in
 [`docs/MILESTONE_3_IMPLEMENTATION_PLAN.md`](https://github.com/llPsychoFish/godot-flowblocks/blob/dev/docs/MILESTONE_3_IMPLEMENTATION_PLAN.md).

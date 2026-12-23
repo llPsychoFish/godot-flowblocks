@@ -41,12 +41,15 @@ node. Your script stays untouched. FlowBlocks writes its generated script under
 `res://generated/flowblocks/` and makes it extend your script (or, when you
 switch manually, makes your script extend the generated script).
 
-When you click **Add FlowBlocks** on a node that already has a script, the
+When you click **Add Block Code** on a node that already has a script, the
 panel tells you the script stays untouched and which generated file will be
 created. Adding is refused with a clear message for unsaved scenes, built-in
 (embedded) scripts, and scripts with syntax errors. After attaching, the panel
 shows **Attached to `res://...`** and buttons **Open my script** and **Open
 generated script**.
+
+These editor-panel steps need manual verification in the Godot editor. See
+`MANUAL_TESTS.md`.
 
 - **Signals you declare** in your handwritten script appear in the block picker
   under `Communication | Methods` as `when <signal> is emitted`. Attach blocks
@@ -101,6 +104,10 @@ handwritten base script are never changed. Unsupported statements are kept as
 raw-code blocks with their exact text. A backup of the hand-edited generated
 file is kept. Syntax errors, conflicting edits, or unrecognized top-level members
 are reported and refused without changing anything.
+
+Sync from GDScript needs a format version 2 generated file. If the panel says
+the generated file is format version 1, the panel and the Sync dialog show the
+steps to regenerate it as format version 2.
 
 ## High Level Blocks
 
