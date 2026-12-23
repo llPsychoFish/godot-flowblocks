@@ -130,3 +130,14 @@ at the bottom.
   `flowblocks/experimental`.** The setting defaults to `false` and hides
   **Review Script Adoption**. The editor dialog stays read-only; lifecycle
   extraction is not a completed user feature.
+
+## Undo and generated-script consistency
+
+- **D6-027 — Undo of Sync restores the pre-Apply transaction, not a clean
+  generated file.** If the saved generated file had manual edits before Apply,
+  Ctrl+Z restores the old blocks and that hand-edited generated file. The
+  edited-by-hand indicator returns because visual and generated states still
+  differ. Redo restores the synced blocks and clean generated file. Manual code
+  is never discarded to make the indicator disappear. Script loading reuses
+  and reloads the cached script resource in place when possible, reducing risk
+  to the editor Script Editor and scene resources during later saves.

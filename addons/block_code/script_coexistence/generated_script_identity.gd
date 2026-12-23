@@ -108,6 +108,7 @@ static func parse_header(source: String) -> Dictionary:
 		"body": "",
 		"body_hash_matches": false,
 		"header_hash_matches": false,
+		"user_modified": false,
 		"error": "",
 	}
 	var normalized := _normalize_newlines(source)
@@ -170,6 +171,9 @@ static func parse_header(source: String) -> Dictionary:
 	result.header_hash = compute_header_hash(result.version, result.source_id, result.stored_body_hash)
 	result.header_hash_matches = result.header_hash == result.stored_header_hash
 	result.valid = true
+	result.user_modified = (
+		not result.body_hash_matches or not result.header_hash_matches
+	)
 	return result
 
 

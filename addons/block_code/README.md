@@ -82,10 +82,13 @@ script and uses a generated script under `res://generated/flowblocks/`:
   panel shows an indicator. **Sync from GDScript** shows a preview with counts
   and **Apply**/**Cancel**; Apply replaces only the managed functions (unsupported
   statements become exact raw-code blocks), keeps a backup, and is one undo
-  step. Handwritten code is never converted. Replacement of a hand-edited file
-  from the normal save path still requires confirmation. Sync needs a format
-  version 2 generated file; for a format version 1 file, the panel and dialog
-  show the steps to regenerate it as version 2.
+  step. Undo restores the previous blocks and the generated file from before
+  Apply, including any manual edits in that earlier file; the edited-by-hand
+  indicator then returns. Undo never silently discards manual code. Handwritten
+  code is never converted. Replacement of a hand-edited file from the normal
+  save path still requires confirmation. Sync needs a format version 2
+  generated file; for a format version 1 file, the panel and dialog show the
+  steps to regenerate it as version 2.
 - At runtime, `BlockCode` applies the existing generated script, or a valid
   inline snapshot when the generated file is missing. Runtime apply does not
   write generated files. It also keeps v1 `super` calls in memory in sync with

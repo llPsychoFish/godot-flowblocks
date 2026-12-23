@@ -1589,6 +1589,19 @@ static func _refresh_user_script(
 
 static func _load_script_for_apply(path: String, source: String):
 	if FileAccess.file_exists(path):
+		# Prefer the cached script resource and reload it in place. Replacing a
+		# cached GDScript can leave the editor's Script Editor and scene resources
+		# pointing at different objects, which is risky during later scene saves.
+		var cached = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REUSE)
+		if cached is GDScript:
+			if cached.get_source_code() == source:
+				return cached
+			var previous_source := str(cached.get_source_code())
+			cached.set_source_code(source)
+			if cached.reload(true) == OK and cached.get_source_code() == source:
+				return cached
+			cached.set_source_code(previous_source)
+			cached.reload(true)
 		for cache_mode in [ResourceLoader.CACHE_MODE_REPLACE, ResourceLoader.CACHE_MODE_IGNORE]:
 			var loaded = ResourceLoader.load(path, "", cache_mode)
 			if loaded is GDScript:

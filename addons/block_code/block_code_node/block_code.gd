@@ -143,7 +143,13 @@ func apply_coexistence_transaction(state: Dictionary, fallback_state: Dictionary
 		state, fallback_state
 	)
 	set_meta(&"_flowblocks_last_transaction_result", result)
-	return bool(result.get("ok", false))
+	var ok := bool(result.get("ok", false))
+	if not ok:
+		push_error(
+			"FlowBlocks undo/redo transaction failed: %s"
+			% str(result.get("error", "unknown error"))
+		)
+	return ok
 
 
 func _legacy_update_parent_script():

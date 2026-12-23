@@ -135,6 +135,9 @@ func _sync_preview_message(result: Dictionary) -> String:
 		lines.append("The blocks and the generated script already match.")
 	elif status == ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT:
 		lines.append("Your saved GDScript edits will replace the visual-owned blocks.")
+		lines.append(
+			"Undo restores the previous blocks and generated file, including manual edits in that file."
+		)
 	return "\n".join(lines)
 
 

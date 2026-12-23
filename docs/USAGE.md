@@ -97,7 +97,11 @@ GDScript**.
    problems were found.
 3. Click **Apply** to replace the visual-owned block data and regenerate the
    file, or **Cancel** to leave everything unchanged.
-4. Ctrl+Z undoes the block change and restores the previous generated file.
+4. Ctrl+Z restores the previous blocks and the generated file from before
+   **Apply**. If that earlier file had manual edits, those edits are restored
+   too and the edited-by-hand indicator appears again. Undo does not blend the
+   visual blocks with a clean generated file, and it never discards manual
+   code. Redo restores the synced blocks and generated file.
 
 Only managed FlowBlocks functions are converted back. Handwritten code and the
 handwritten base script are never changed. Unsupported statements are kept as
