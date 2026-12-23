@@ -55,3 +55,17 @@ replace these editor checks.
 
 If any step crashes the editor or shows a red error in the Output panel, copy
 the exact text. That is the most useful thing you can send back.
+
+## Empty workspace, source-ID consistency, and blocks-first check
+
+This scenario covers the empty default workspace, instanced-scene source-ID
+resolution, and adding/removing lifecycle events manually.
+
+| # | Do this | Expect | Result |
+|---|---|---|---|
+| 17 | Create `res://scenes/player.tscn` with a `CharacterBody2D` root and attach a handwritten `player.gd` (with `class_name` if supported, `_ready()`, and `_physics_process()` movement) | Scene saves cleanly. (Note: if you moved/rotated/scaled the root node itself, Godot shows its standard scene-root transform warning — FlowBlocks does not modify or reset transforms.) | NEEDS-MANUAL |
+| 18 | Add FlowBlocks to the `Player` node and open the workspace | The workspace starts completely empty (no auto-inserted `When Starting`, `When Process`, or `When Physics Process`). | NEEDS-MANUAL |
+| 19 | Save and run `player.tscn` (and also run it instanced inside a `main.tscn`) | Original `_ready()` prints once and `_physics_process()` moves the character. No `source_id_mismatch` error appears in Output. | NEEDS-MANUAL |
+| 20 | Drag in `When Starting`, add a simple action (e.g. `print("BLOCK")`), save, and run | Both handwritten and visual behaviour execute once each. | NEEDS-MANUAL |
+| 21 | Remove `When Starting`, save, close and reopen the scene, and run again (both standalone and instanced) | Handwritten player still works, generated script belongs to `res://scenes/player.tscn::.`, and no `source_id_mismatch` error appears. | NEEDS-MANUAL |
+| 22 | On a brand-new node with no script (blocks-first), add FlowBlocks | Workspace starts empty. Drag in `When Starting`, `When Process`, or `When Physics Process` manually; only the events you added are generated. | NEEDS-MANUAL |
