@@ -15,6 +15,7 @@ const ScriptInheritancePlanner = preload("res://addons/block_code/script_coexist
 const ScriptCoexistenceApplier = preload("res://addons/block_code/script_coexistence/script_coexistence_applier.gd")
 const ScriptCoexistenceMigration = preload("res://addons/block_code/script_coexistence/script_coexistence_migration.gd")
 const GeneratedScriptIdentity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
+const GeneratedScriptStore = preload("res://addons/block_code/script_coexistence/generated_script_store.gd")
 const ScriptSyncWorkflow = preload("res://addons/block_code/script_sync/script_sync_workflow.gd")
 const ScriptAdoptionPreflight = preload("res://addons/block_code/script_adoption/script_adoption_preflight.gd")
 const ScriptAdoptionDialog = preload("res://addons/block_code/ui/script_adoption_dialog.gd")
@@ -31,6 +32,9 @@ const ScriptAdoptionDialog = preload("res://addons/block_code/ui/script_adoption
 @onready var _editor_inspector: EditorInspector = EditorInterface.get_inspector()
 @onready var _picker_split: HSplitContainer = %PickerSplit
 @onready var _collapse_button: Button = %CollapseButton
+@onready var _generated_status_label: Label = %GeneratedStatusLabel
+@onready var _open_user_script_button: Button = %OpenUserScriptButton
+@onready var _open_generated_script_button: Button = %OpenGeneratedScriptButton
 
 @onready var _icon_delete := EditorInterface.get_editor_theme().get_icon("Remove", "EditorIcons")
 @onready var _icon_collapse := EditorInterface.get_editor_theme().get_icon("Back", "EditorIcons")
@@ -86,10 +90,81 @@ func _on_sync_from_gdscript_button_pressed():
 		return
 	var scene_node = EditorInterface.get_edited_scene_root()
 	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
-	var result: Dictionary = ScriptSyncWorkflow.prepare_sync(
+	var result: Dictionary = ScriptSyncWorkflow.apply_sync(
 		_context.block_code_node, scene_path
 	)
-	_show_sync_result(result)
+	if not bool(result.get("ok", false)):
+		_show_sync_result(result)
+		return
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "Sync from GDScript"
+	dialog.dialog_text = _sync_preview_message(result)
+	dialog.ok_button_text = "Apply"
+	dialog.cancel_button_text = "Cancel"
+	dialog.confirmed.connect(_confirm_sync_from_gdscript.bind(_context.block_code_node, scene_path))
+	dialog.canceled.connect(dialog.queue_free)
+	EditorInterface.popup_dialog_centered(dialog)
+
+
+func _confirm_sync_from_gdscript(block_code_node, scene_path: String):
+	var result: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code_node,
+		scene_path,
+		undo_redo,
+		{"require_confirmation": true, "confirmed": true}
+	)
+	if not bool(result.get("ok", false)):
+		_show_sync_result(result)
+		return
+	EditorInterface.mark_scene_as_unsaved()
+	_context.force_update()
+	if _block_canvas != null and _block_canvas.has_method("reload_ui_from_ast_list"):
+		_block_canvas._load_block_script(block_code_node.block_script)
+
+
+func _sync_preview_message(result: Dictionary) -> String:
+	var matched := int(result.get("matched_blocks", 0))
+	var raw_code := int(result.get("raw_code_blocks", 0))
+	var problems := int(result.get("unrecognized_members", []).size())
+	var lines: Array[String] = []
+	lines.append("%d blocks recognized, %d kept as raw code, %d problems" % [matched, raw_code, problems])
+	var status := str(result.get("status", ""))
+	if status == ScriptSyncWorkflow.STATUS_NO_CHANGES or status == ScriptSyncWorkflow.STATUS_ALREADY_ALIGNED:
+		lines.append("The blocks and the generated script already match.")
+	elif status == ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT:
+		lines.append("Your saved GDScript edits will replace the visual-owned blocks.")
+	return "\n".join(lines)
+
+
+static func generated_edit_indicator(block_script) -> String:
+	if block_script == null:
+		return ""
+	var path := str(block_script.get("generated_script_path"))
+	if path.is_empty():
+		return ""
+	var info: Dictionary = GeneratedScriptStore.read(path)
+	if not bool(info.get("exists", false)):
+		return ""
+	if bool(info.get("user_modified", false)):
+		return "Generated script was edited by hand. Sync from GDScript to apply."
+	return ""
+
+
+func _refresh_generated_status() -> void:
+	if _generated_status_label == null:
+		return
+	var block_script = _context.block_script
+	var indicator := generated_edit_indicator(block_script)
+	if not indicator.is_empty():
+		_generated_status_label.text = indicator
+		_generated_status_label.visible = true
+		return
+	_generated_status_label.visible = false
+	_generated_status_label.text = ""
+
+
+func _is_sync_entry_available_with_status() -> bool:
+	return _is_sync_entry_available()
 
 
 func _on_review_adoption_button_pressed():
@@ -115,7 +190,7 @@ func _show_adoption_report(preflight_result: Dictionary) -> AcceptDialog:
 func _show_sync_result(result: Dictionary) -> void:
 	var dialog := AcceptDialog.new()
 	dialog.title = "Sync from GDScript"
-	dialog.dialog_text = _sync_result_message(result)
+	dialog.dialog_text = _sync_result_message(result) if not bool(result.get("ok", false)) else _sync_preview_message(result)
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
 	EditorInterface.popup_dialog_centered(dialog)
@@ -281,6 +356,8 @@ func _on_context_changed():
 	_delete_node_button.disabled = _context.block_code_node == null
 	_update_sync_button_state()
 	_update_adoption_button_state()
+	_refresh_generated_status()
+	_update_attached_script_ui()
 	if _context.block_code_node != null:
 		_try_migration()
 
@@ -288,6 +365,43 @@ func _on_context_changed():
 func _update_sync_button_state() -> void:
 	if _sync_from_gdscript_button != null:
 		_sync_from_gdscript_button.disabled = not _is_sync_entry_available()
+		var indicator := generated_edit_indicator(_context.block_script)
+		_sync_from_gdscript_button.tooltip_text = indicator
+
+
+func _update_attached_script_ui() -> void:
+	var block_script = _context.block_script
+	var base_path := ""
+	if block_script != null:
+		base_path = str(block_script.generated_base_script_path)
+	if _open_user_script_button != null:
+		_open_user_script_button.visible = not base_path.is_empty()
+		_open_user_script_button.disabled = base_path.is_empty()
+	if _open_generated_script_button != null:
+		var generated_path := str(block_script.generated_script_path) if block_script != null else ""
+		_open_generated_script_button.visible = not generated_path.is_empty()
+		_open_generated_script_button.disabled = generated_path.is_empty()
+	if _generated_status_label != null and not base_path.is_empty() and generated_edit_indicator(block_script).is_empty():
+		_generated_status_label.text = "Attached to %s" % base_path
+		_generated_status_label.visible = true
+
+
+func _on_open_user_script_button_pressed() -> void:
+	var script = _context.block_script
+	if script == null:
+		return
+	var path := str(script.generated_base_script_path)
+	if not path.is_empty():
+		EditorInterface.edit_resource(load(path))
+
+
+func _on_open_generated_script_button_pressed() -> void:
+	var script = _context.block_script
+	if script == null:
+		return
+	var path := str(script.generated_script_path)
+	if not path.is_empty() and FileAccess.file_exists(path):
+		EditorInterface.edit_resource(load(path))
 
 
 func _is_sync_entry_available() -> bool:

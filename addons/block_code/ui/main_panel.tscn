@@ -81,11 +81,28 @@ layout_mode = 2
 size_flags_horizontal = 0
 text = "Show Generated Script"
 
+[node name="OpenUserScriptButton" type="Button" parent="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 0
+text = "Open my script"
+
+[node name="OpenGeneratedScriptButton" type="Button" parent="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 0
+text = "Open generated script"
+
 [node name="DeleteNodeButton" type="Button" parent="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer"]
 unique_name_in_owner = true
 layout_mode = 2
 tooltip_text = "Delete Block Code"
 icon = SubResource("ImageTexture_mrr6q")
+
+[node name="GeneratedStatusLabel" type="Label" parent="MarginContainer/HBoxContainer/ScriptVBox"]
+unique_name_in_owner = true
+layout_mode = 2
+text = ""
 
 [node name="MarginContainer" type="MarginContainer" parent="MarginContainer/HBoxContainer/ScriptVBox"]
 layout_mode = 2
@@ -136,6 +153,8 @@ block_canvas_path = NodePath("../PickerSplit/MarginContainer/VBoxContainer/Block
 [connection signal="pressed" from="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer/SyncFromGDScriptButton" to="." method="_on_sync_from_gdscript_button_pressed"]
 [connection signal="pressed" from="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer/ReviewAdoptionButton" to="." method="_on_review_adoption_button_pressed"]
 [connection signal="pressed" from="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer/ShowScriptButton" to="." method="_on_show_script_button_pressed"]
+[connection signal="pressed" from="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer/OpenUserScriptButton" to="." method="_on_open_user_script_button_pressed"]
+[connection signal="pressed" from="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer/OpenGeneratedScriptButton" to="." method="_on_open_generated_script_button_pressed"]
 [connection signal="pressed" from="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer/DeleteNodeButton" to="." method="_on_delete_node_button_pressed"]
 [connection signal="toggled" from="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer/AdvancedCheckBox" to="." method="_on_advanced_checkbox_toggled"]
 [connection signal="add_block_code" from="MarginContainer/HBoxContainer/ScriptVBox/MarginContainer/PickerSplit/MarginContainer/VBoxContainer/BlockCanvas" to="." method="_on_block_canvas_add_block_code"]

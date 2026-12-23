@@ -339,6 +339,29 @@ func test_refuses_cleanly_on_syntax_error() -> void:
 	_free_fixture(fixture)
 
 
+func test_sync_preview_message_and_edited_indicator() -> void:
+	var panel_script = load("res://addons/block_code/ui/main_panel.gd")
+	assert_not_null(panel_script)
+	var panel = panel_script.new()
+	var message: String = panel._sync_preview_message({
+		"matched_blocks": 12,
+		"raw_code_blocks": 3,
+		"unrecognized_members": [],
+		"status": ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT,
+	})
+	assert_string_contains(message, "12 blocks recognized, 3 kept as raw code, 0 problems")
+	panel.free()
+
+	var fixture := _make_fixture(false, "Visual")
+	var generated_path: String = fixture["generated_path"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	assert_eq(panel_script.generated_edit_indicator(block_script), "")
+	_write_text(generated_path, _read_text(generated_path).replace("print('Visual')", "print('HELLO')"))
+	var indicator: String = panel_script.generated_edit_indicator(block_script)
+	assert_string_contains(indicator, "edited by hand")
+	_free_fixture(fixture)
+
+
 func test_refuses_cleanly_on_unrecognized_top_level_members() -> void:
 	var fixture := _make_fixture(false, "Visual")
 	var generated_path: String = fixture["generated_path"]
