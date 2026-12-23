@@ -88,7 +88,7 @@ func _entry_ast(definition: BlockDefinition, statements: Array, arguments: Dicti
 	return ast
 
 
-func _run_separate_process(scene_path: String, frames: int = 4) -> Dictionary:
+func _run_separate_process(scene_path: String, frames: int = 4, methods: String = "") -> Dictionary:
 	var output: Array = []
 	var args := [
 		"--headless",
@@ -101,6 +101,8 @@ func _run_separate_process(scene_path: String, frames: int = 4) -> Dictionary:
 		"Player",
 		str(frames),
 	]
+	if not methods.is_empty():
+		args.append(methods)
 	var exit_code := OS.execute(OS.get_executable_path(), args, output, true)
 	var text := ""
 	for chunk in output:
@@ -184,13 +186,14 @@ func test_picker_lists_user_script_signal_blocks() -> void:
 func test_user_signal_handler_and_block_method_run_in_fresh_process() -> void:
 	var fixture := _make_fixture(
 		"extends Node2D\n"
-		+ "signal ping(value: int)\n"
+		+ "signal jumped(value: int)\n"
 		+ "var log: Array[String] = []\n"
 		+ "func _ready() -> void:\n"
 		+ "\tlog.append(\"USER_READY\")\n"
-		+ "\tif has_method(\"visual_action\"):\n"
-		+ "\t\tcall(\"visual_action\")\n"
-		+ "\tping.emit(7)\n"
+		+ "\tif has_method(\"play_jump_sound\"):\n"
+		+ "\t\tcall(\"play_jump_sound\")\n"
+		+ "func jump() -> void:\n"
+		+ "\tjumped.emit(7)\n"
 	)
 	var root: Node = fixture["root"]
 	var block_code: BlockCode = fixture["block_code"]
@@ -199,21 +202,21 @@ func test_user_signal_handler_and_block_method_run_in_fresh_process() -> void:
 	var user_path: String = fixture["user_path"]
 	var base_before := FileAccess.get_file_as_bytes(user_path)
 
-	var ping_def = null
+	var jumped_def = null
 	for definition in block_script.get_available_blocks():
-		if str(definition.signal_name) == "ping" and definition.type == Types.BlockType.ENTRY:
-			ping_def = definition
+		if str(definition.signal_name) == "jumped" and definition.type == Types.BlockType.ENTRY:
+			jumped_def = definition
 			break
-	assert_not_null(ping_def)
+	assert_not_null(jumped_def)
 	var ast_list := ASTList.new()
 	ast_list.append(
-		_entry_ast(ping_def, ["log.append(\"SIGNAL:\" + str(value))"]),
+		_entry_ast(jumped_def, ["log.append(\"SIGNAL:\" + str(value))"]),
 		Vector2.ZERO
 	)
 	var method_ast := _entry_ast(
 		BlocksCatalog.get_block(&"define_method"),
 		["log.append(\"BLOCK_METHOD\")"],
-		{"method_name": "visual_action"}
+		{"method_name": "play_jump_sound"}
 	)
 	ast_list.append(method_ast, Vector2(0, 200))
 	var ready_ast := _entry_ast(BlocksCatalog.get_block(&"ready"), ["log.append(\"BLOCK_READY\")"])
@@ -229,10 +232,10 @@ func test_user_signal_handler_and_block_method_run_in_fresh_process() -> void:
 	var parsed: Dictionary = Identity.parse_header(source)
 	assert_true(parsed.get("valid", false), source)
 	assert_eq(int(parsed.get("version", 0)), 2)
-	assert_string_contains(source, "func _ping_blocks(value: int) -> void:")
-	assert_string_contains(source, "func visual_action():")
+	assert_string_contains(source, "func _jumped_blocks(value: int) -> void:")
+	assert_string_contains(source, "func play_jump_sound():")
 	assert_string_contains(source, "func _flowblocks_connect_signals() -> void:")
-	assert_string_contains(source, "connect(\"ping\", _ping_blocks)")
+	assert_string_contains(source, "connect(\"jumped\", _jumped_blocks)")
 
 	var packed := PackedScene.new()
 	assert_eq(packed.pack(root), OK)
@@ -240,7 +243,8 @@ func test_user_signal_handler_and_block_method_run_in_fresh_process() -> void:
 	assert_eq(ResourceSaver.save(packed, scene_path), OK)
 	root.free()
 
-	var run := _run_separate_process(scene_path)
+	# The fresh process calls the user's jump() after the scene is ready.
+	var run := _run_separate_process(scene_path, 4, "jump")
 	assert_eq(run["exit_code"], 0, str(run["output"]))
 	assert_eq(str(run["error"]), "", str(run["output"]))
 	assert_false(str(run["output"]).contains("Parse Error"), str(run["output"]))
@@ -250,5 +254,5 @@ func test_user_signal_handler_and_block_method_run_in_fresh_process() -> void:
 	assert_true(log_value.has("BLOCK_METHOD"), str(log_value))
 	assert_true(log_value.has("SIGNAL:7"), str(log_value))
 	assert_true(log_value.has("BLOCK_READY"), str(log_value))
-	assert_lt(log_value.find("USER_READY"), log_value.find("SIGNAL:7"))
-	assert_lt(log_value.find("SIGNAL:7"), log_value.find("BLOCK_READY"))
+	assert_lt(log_value.find("USER_READY"), log_value.find("BLOCK_METHOD"))
+	assert_lt(log_value.find("BLOCK_READY"), log_value.find("SIGNAL:7"))

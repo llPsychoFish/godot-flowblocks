@@ -31,6 +31,16 @@ func _run() -> void:
 		print("FLOWBLOCKS_SEP_ERROR:" + JSON.stringify({"error": "target_missing", "path": node_path}))
 		quit(4)
 		return
+	if args.size() > 3:
+		for method_name in str(args[3]).split(",", false):
+			if target.has_method(method_name):
+				target.call(method_name)
+			else:
+				print("FLOWBLOCKS_SEP_ERROR:" + JSON.stringify({"error": "method_missing", "method": method_name}))
+				quit(5)
+				return
+		for _i in range(2):
+			await process_frame
 	var log_value = target.get("log")
 	print("FLOWBLOCKS_SEP_RESULT:" + JSON.stringify({"log": log_value}))
 	scene.queue_free()
