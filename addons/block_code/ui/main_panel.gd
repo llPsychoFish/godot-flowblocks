@@ -146,6 +146,8 @@ static func generated_edit_indicator(block_script) -> String:
 	var info: Dictionary = GeneratedScriptStore.read(path)
 	if not bool(info.get("exists", false)):
 		return ""
+	if int(info.get("version", 0)) == 1:
+		return ScriptSyncWorkflow.format_version_message(1)
 	if bool(info.get("user_modified", false)):
 		return "Generated script was edited by hand. Sync from GDScript to apply."
 	return ""
@@ -211,7 +213,7 @@ func _sync_result_message(result: Dictionary) -> String:
 	var lines: Array[String] = []
 	match str(result.get("status", "")):
 		ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT:
-			lines.append("Saved GDScript changes were found. Import is not applied by this action yet.")
+			lines.append("Saved GDScript changes were found.")
 		ScriptSyncWorkflow.STATUS_REQUIRES_REVIEW:
 			lines.append("The saved GDScript and the blocks contain conflicting changes. Review is required before import.")
 		ScriptSyncWorkflow.STATUS_VISUAL_ONLY_CHANGES:

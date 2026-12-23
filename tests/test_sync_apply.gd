@@ -362,6 +362,50 @@ func test_sync_preview_message_and_edited_indicator() -> void:
 	_free_fixture(fixture)
 
 
+func test_v1_generated_file_reports_clear_regeneration_steps() -> void:
+	var fixture := _make_fixture(false, "Visual")
+	var generated_path: String = fixture["generated_path"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	var block_code: BlockCode = fixture["block_code"]
+	var parsed := Identity.parse_header(_read_text(generated_path))
+	var v1_source := Identity.make_source(
+		str(parsed["body"]), str(parsed["source_id"]), 1
+	)
+	_write_text(generated_path, v1_source)
+	var original := _read_text(generated_path)
+
+	var preview: Dictionary = ScriptSyncWorkflow.apply_sync(
+		block_code, SCENE_PATH, {"managed_root": TEST_ROOT}
+	)
+	assert_false(preview.get("ok", true))
+	assert_eq(preview.get("error_code"), "unsupported_format_version")
+	var message := str(preview.get("error_text", ""))
+	assert_string_contains(message, "format version 1")
+	assert_string_contains(message, "format version 2")
+	assert_string_contains(message, "regenerate")
+	assert_string_contains(message, "save the scene")
+	assert_string_contains(message, "Sync from GDScript")
+
+	var committed: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code, SCENE_PATH, null, {"managed_root": TEST_ROOT}
+	)
+	assert_false(committed.get("ok", true))
+	assert_eq(committed.get("error_code"), "unsupported_format_version")
+	assert_eq(_read_text(generated_path), original)
+
+	var panel_script = load("res://addons/block_code/ui/main_panel.gd")
+	assert_not_null(panel_script)
+	var panel = panel_script.new()
+	var indicator: String = panel_script.generated_edit_indicator(block_script)
+	assert_string_contains(indicator, "format version 1")
+	assert_string_contains(indicator, "regenerate")
+	var dialog_text: String = panel._sync_result_message(preview)
+	assert_string_contains(dialog_text, "format version 1")
+	assert_string_contains(dialog_text, "regenerate")
+	panel.free()
+	_free_fixture(fixture)
+
+
 func test_refuses_cleanly_on_unrecognized_top_level_members() -> void:
 	var fixture := _make_fixture(false, "Visual")
 	var generated_path: String = fixture["generated_path"]
