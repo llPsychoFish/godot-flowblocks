@@ -815,7 +815,11 @@ static func apply_runtime(
 				result,
 				"file",
 				"source_id_mismatch",
-				"Generated script source ID does not match this block script: %s" % generated_path
+				(
+					"Generated script source ID '%s' does not match expected '%s' for '%s'. "
+					+ "Save the owning scene in FlowBlocks or reattach a matching generated script "
+					+ "before deleting or replacing the conflicting file."
+				) % [str(file_info.get("source_id", "")), source_id, generated_path]
 			)
 		source = str(file_info.get("source", ""))
 	else:
