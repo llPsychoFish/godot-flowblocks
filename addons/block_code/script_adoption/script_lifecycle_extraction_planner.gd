@@ -55,6 +55,10 @@ const ERROR_GENERATED_HEADER_INVALID := "generated_header_invalid"
 const ERROR_GENERATED_LIVE_SOURCE_MISMATCH := "generated_live_source_mismatch"
 const ERROR_GENERATED_MISMATCH := "generated_mismatch"
 const ERROR_OWNERSHIP_CHAIN_MISMATCH := "ownership_chain_mismatch"
+const ERROR_SCENE_PROVENANCE_MISMATCH := "scene_provenance_mismatch"
+const ERROR_NODE_PROVENANCE_MISMATCH := "node_provenance_mismatch"
+const ERROR_MISSING_SCENE_PROVENANCE := "missing_scene_provenance"
+const ERROR_MISSING_NODE_PROVENANCE := "missing_node_provenance"
 const ERROR_SOURCE_COVERAGE_INCOMPLETE := "source_coverage_incomplete"
 const ERROR_BRIDGE_OWNERSHIP_INVALID := "bridge_ownership_invalid"
 
@@ -95,8 +99,11 @@ const LIFECYCLE_SPECS := {
 ##   block_code_node - BlockCode node whose parent is the adopted target node.
 ##   selection_report - Optional confirmed A-2 selection report. When provided
 ##                      it must match provenance path, hash, and selection.
-##   scene_path - Optional scene path. Accepted for API symmetry and reported
-##                in the result; does not mutate anything.
+##   scene_path - Optional scene path. When non-empty, it must match the scene
+##                path recorded in adoption provenance. When empty, the scene
+##                path comparison is skipped, but provenance must still record
+##                a scene path. The recorded node path is always compared with
+##                the target node's current path; provenance is never rewritten.
 ##   options - Reserved for future read-only planner options.
 static func plan(
 	block_code_node,
@@ -149,6 +156,42 @@ static func plan(
 			result,
 			ERROR_OWNERSHIP_NOT_READY,
 			"Unsupported adoption provenance schema version: %d." % int(provenance.get("schema_version"))
+		)
+
+	var provenance_scene_path := _normalize_scene_path(provenance.get("scene_path"))
+	var provenance_node_path := _normalize_node_path(provenance.get("node_path"))
+	result["provenance_scene_path"] = provenance_scene_path
+	result["provenance_node_path"] = provenance_node_path
+	if provenance_scene_path.is_empty():
+		return _fail_result(
+			result,
+			ERROR_MISSING_SCENE_PROVENANCE,
+			"Adoption provenance has no recorded scene path."
+		)
+	if provenance_node_path.is_empty():
+		return _fail_result(
+			result,
+			ERROR_MISSING_NODE_PROVENANCE,
+			"Adoption provenance has no recorded node path."
+		)
+	var supplied_scene_path := _normalize_scene_path(scene_path)
+	if not supplied_scene_path.is_empty() and supplied_scene_path != provenance_scene_path:
+		return _fail_result(
+			result,
+			ERROR_SCENE_PROVENANCE_MISMATCH,
+			"The supplied scene path '%s' does not match the scene path recorded in adoption provenance ('%s')." % [
+				supplied_scene_path, provenance_scene_path
+			]
+		)
+	var current_node_path := _current_node_path(target)
+	result["current_node_path"] = current_node_path
+	if current_node_path != provenance_node_path:
+		return _fail_result(
+			result,
+			ERROR_NODE_PROVENANCE_MISMATCH,
+			"The target node path '%s' does not match the node path recorded in adoption provenance ('%s')." % [
+				current_node_path, provenance_node_path
+			]
 		)
 
 	var original_path := str(provenance.get("original_script_path")).strip_edges().simplify_path()
@@ -488,6 +531,9 @@ static func _base_result() -> Dictionary:
 		"options": {},
 		"ownership_state": "",
 		"provenance": null,
+		"provenance_scene_path": "",
+		"provenance_node_path": "",
+		"current_node_path": "",
 		"selection_report": {},
 		"block_script": null,
 		"target": null,
@@ -549,6 +595,41 @@ static func _fail_result(result: Dictionary, code: String, message: String) -> D
 	result["complete"] = false
 	result["extraction_ready"] = false
 	return result
+
+
+static func _normalize_scene_path(value) -> String:
+	var path := str(value).strip_edges()
+	if path.is_empty():
+		return ""
+	return path.simplify_path()
+
+
+static func _normalize_node_path(value) -> String:
+	var raw := str(value).strip_edges()
+	if raw.is_empty():
+		return ""
+	raw = raw.replace("\\", "/")
+	while raw.begins_with("./"):
+		raw = raw.trim_prefix("./")
+	if raw.is_empty() or raw == ".":
+		return "."
+	var segments: Array[String] = []
+	for segment in raw.split("/", true):
+		if segment.is_empty() or segment == ".":
+			continue
+		segments.append(segment)
+	if segments.is_empty():
+		return "."
+	return "/".join(segments)
+
+
+static func _current_node_path(target: Node) -> String:
+	var root: Node = target
+	while root != null and root.owner != null:
+		root = root.owner
+	if root == null or root == target:
+		return "."
+	return _normalize_node_path(root.get_path_to(target))
 
 
 static func _normalize_selection_report(selection_report) -> Dictionary:
