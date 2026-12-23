@@ -143,7 +143,13 @@ func apply_coexistence_transaction(state: Dictionary, fallback_state: Dictionary
 		state, fallback_state
 	)
 	set_meta(&"_flowblocks_last_transaction_result", result)
-	return bool(result.get("ok", false))
+	var ok := bool(result.get("ok", false))
+	if not ok:
+		push_error(
+			"FlowBlocks undo/redo transaction failed: %s"
+			% str(result.get("error", "unknown error"))
+		)
+	return ok
 
 
 func _legacy_update_parent_script():
@@ -218,8 +224,10 @@ func _get_configuration_warnings():
 
 func _get_scene_path_for_plan() -> String:
 	var root: Node = self
-	while root != null and root.owner != null:
+	while root != null:
+		if not root.scene_file_path.is_empty():
+			return root.scene_file_path
+		if root.owner == null:
+			break
 		root = root.owner
-	if root != null and not root.scene_file_path.is_empty():
-		return root.scene_file_path
 	return ""

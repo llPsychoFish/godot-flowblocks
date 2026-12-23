@@ -42,6 +42,8 @@ const ERROR_BASE_PARSE_FAILED := "base_parse_failed"
 const ERROR_BRIDGE_MISSING := "bridge_missing_in_base"
 const ERROR_BRIDGE_DUPLICATE := "bridge_duplicate_in_base"
 const ERROR_BRIDGE_MODIFIED := "bridge_modified_in_base"
+const ERROR_AMBIGUOUS_DEFINITION := "ambiguous_bridge_definition"
+const ERROR_BRIDGE_REFERENCED := "bridge_referenced_by_lifecycle_function"
 const ERROR_OWNER_PATH_MISSING := "bridge_owner_path_missing"
 const ERROR_OWNER_PATH_MISMATCH := "bridge_owner_path_mismatch"
 const ERROR_OWNER_HASH_MISSING := "bridge_owner_hash_missing"
@@ -128,6 +130,16 @@ static func newline_style_for(base_source: String) -> String:
 	return "\r\n" if base_source.contains("\r\n") else "\n"
 
 
+static func signature_key(
+	target_method: String,
+	bridge_kind: String,
+	argument_count: int,
+	newline_style: String,
+) -> String:
+	var newline := "\r\n" if newline_style == "\r\n" else "\n"
+	return "%s|%s|%d|%s" % [target_method, bridge_kind, max(0, argument_count), newline]
+
+
 static func allocate_name(
 	target_method: String,
 	identifiers: Dictionary,
@@ -168,6 +180,8 @@ static func make_record(
 	record.target_method = target_method
 	record.bridge_kind = bridge_kind
 	record.source_function = source_function
+	if not source_function.strip_edges().is_empty():
+		record.dependent_functions.append(source_function.strip_edges())
 	record.argument_count = max(0, argument_count)
 	record.parameters = parameters_for(record.argument_count)
 	record.arguments = call_arguments
@@ -198,6 +212,14 @@ static func record_from_dict(data: Dictionary) -> Record:
 	record.target_method = str(data.get("target_method", ""))
 	record.bridge_kind = str(data.get("bridge_kind", ""))
 	record.source_function = str(data.get("source_function", ""))
+	var raw_dependent_functions = data.get("dependent_functions", null)
+	if raw_dependent_functions is Array:
+		for dependent_function in raw_dependent_functions:
+			var dependent_name := str(dependent_function).strip_edges()
+			if not dependent_name.is_empty() and not record.dependent_functions.has(dependent_name):
+				record.dependent_functions.append(dependent_name)
+	elif not record.source_function.strip_edges().is_empty():
+		record.dependent_functions.append(record.source_function.strip_edges())
 	record.argument_count = int(data.get("argument_count", 0))
 	var raw_parameters = data.get("parameters", null)
 	if raw_parameters is Array:
@@ -496,6 +518,22 @@ static func validate_owned_bridges(
 	var validation := validate_bridge_records(raw_records, {})
 	for validation_error in validation.get("errors", []):
 		result["errors"].append(validation_error)
+	var signatures := {}
+	for record in records:
+		var record_newline := "\r\n" if record.definition.contains("\r\n") else "\n"
+		var key := signature_key(
+			record.target_method, record.bridge_kind, max(0, record.argument_count), record_newline
+		)
+		if signatures.has(key):
+			result["errors"].append(_error(
+				ERROR_AMBIGUOUS_DEFINITION,
+				"Bridges '%s' and '%s' have ambiguous duplicate ownership for target '%s'." % [
+					str(signatures[key]), record.name, record.target_method
+				],
+				record.name
+			))
+		else:
+			signatures[key] = record.name
 	var base_validation := validate_bridge_against_base(base_source, raw_records)
 	for base_error in base_validation.get("errors", []):
 		result["errors"].append(base_error)
@@ -592,6 +630,25 @@ static func plan_cleanup(
 		_set_cleanup_error(result, result["errors"])
 		return result
 
+	var referenced_bridges := _collect_referenced_bridge_names(normalized, options)
+	var requested_referenced: Array = []
+	for record in normalized:
+		if referenced_bridges.has(record.name) and not requested_referenced.has(record.name):
+			requested_referenced.append(record.name)
+	if not requested_referenced.is_empty():
+		var reference_errors: Array = []
+		for bridge_name in requested_referenced:
+			reference_errors.append(_error(
+				ERROR_BRIDGE_REFERENCED,
+				"Bridge '%s' is still referenced by an extracted lifecycle function and cannot be removed." % bridge_name,
+				bridge_name
+			))
+		result["errors"] = reference_errors
+		result["referenced_bridge_names"] = requested_referenced.duplicate()
+		result["error_code"] = ERROR_BRIDGE_REFERENCED
+		result["error"] = str(reference_errors[0].get("message", ""))
+		return result
+
 	var parser = Parser.new()
 	parser.parse(base_source)
 	var definitions := _collect_top_level_function_definitions(base_source, parser)
@@ -637,6 +694,68 @@ static func plan_cleanup(
 	if not bool(result["ok"]):
 		_set_cleanup_error(result, result["errors"])
 	return result
+
+
+static func _collect_referenced_bridge_names(records: Array, options: Dictionary) -> Dictionary:
+	var referenced := {}
+	if records.is_empty():
+		return referenced
+	var active_names := {}
+	var sources: Array = []
+	var generated_source_value = options.get("generated_source", null)
+	if generated_source_value is String and not str(generated_source_value).is_empty():
+		sources.append(str(generated_source_value))
+	for key in ["active_function_sources", "extracted_function_sources"]:
+		var value = options.get(key, null)
+		if value is Array:
+			for item in value:
+				if item is String or item is StringName:
+					sources.append(str(item))
+		elif value is Dictionary:
+			for function_name in value.keys():
+				var name := str(function_name).strip_edges()
+				if not name.is_empty():
+					active_names[name] = true
+				var item = value[function_name]
+				if item is String or item is StringName:
+					sources.append(str(item))
+		elif value is String and not str(value).is_empty():
+			sources.append(str(value))
+	for key in ["active_functions", "active_function_names"]:
+		var value = options.get(key, null)
+		if value is Array:
+			for item in value:
+				var name := str(item).strip_edges()
+				if not name.is_empty():
+					active_names[name] = true
+		elif value is Dictionary:
+			for function_name in value.keys():
+				var name := str(function_name).strip_edges()
+				if not name.is_empty():
+					active_names[name] = true
+	if not sources.is_empty():
+		var source_identifiers := {}
+		for source in sources:
+			for identifier in collect_identifiers(str(source)).keys():
+				source_identifiers[identifier] = true
+		for record in records:
+			if not record.name.is_empty() and source_identifiers.has(record.name):
+				referenced[record.name] = true
+	if not active_names.is_empty():
+		for record in records:
+			var dependents: Array = []
+			if not record.dependent_functions.is_empty():
+				for dependent in record.dependent_functions:
+					var dependent_name := str(dependent).strip_edges()
+					if not dependent_name.is_empty():
+						dependents.append(dependent_name)
+			elif not record.source_function.strip_edges().is_empty():
+				dependents.append(record.source_function.strip_edges())
+			for dependent in dependents:
+				if active_names.has(dependent):
+					referenced[record.name] = true
+					break
+	return referenced
 
 
 static func _collect_top_level_function_definitions(source: String, parser) -> Dictionary:
@@ -720,6 +839,7 @@ static func _cleanup_result() -> Dictionary:
 		"proposed_sha256": "",
 		"removed_bridge_names": [],
 		"removed_ranges": [],
+		"referenced_bridge_names": [],
 		"parse_ok": false,
 		"coverage_complete": false,
 		"errors": [],
@@ -731,6 +851,7 @@ static func _fail_cleanup(result: Dictionary, code: String, message: String) -> 
 	result["changed"] = false
 	result["removed_bridge_names"] = []
 	result["removed_ranges"] = []
+	result["referenced_bridge_names"] = []
 	result["parse_ok"] = false
 	result["coverage_complete"] = false
 	var errors: Array = result.get("errors", [])

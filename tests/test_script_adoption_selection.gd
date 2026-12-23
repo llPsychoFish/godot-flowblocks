@@ -552,6 +552,22 @@ func test_adoption_button_state_respects_editability() -> void:
 	panel.editable_override = true
 	panel._update_adoption_button_state()
 	assert_false(button.disabled, "An editable BlockCode must enable the adoption button.")
-	panel.free()
-	button.free()
-	delete_button.free()
+
+
+func test_adoption_button_hidden_unless_experimental_setting_enabled() -> void:
+	var panel = AdoptionPanelProbe.new()
+	var button := Button.new()
+	panel._context = BlockEditorContext.new()
+	panel._review_adoption_button = button
+	var had_setting := ProjectSettings.has_setting("flowblocks/experimental")
+	var previous = ProjectSettings.get_setting("flowblocks/experimental", false)
+	ProjectSettings.set_setting("flowblocks/experimental", false)
+	panel._update_adoption_button_state()
+	assert_false(button.visible, "The adoption button must be hidden by default.")
+	ProjectSettings.set_setting("flowblocks/experimental", true)
+	panel._update_adoption_button_state()
+	assert_true(button.visible, "The adoption button must show when flowblocks/experimental is true.")
+	if had_setting:
+		ProjectSettings.set_setting("flowblocks/experimental", previous)
+	else:
+		ProjectSettings.set_setting("flowblocks/experimental", false)

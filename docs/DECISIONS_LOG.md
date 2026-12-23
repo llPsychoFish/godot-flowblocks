@@ -80,7 +80,7 @@ at the bottom.
 ## M2 — Attach to an existing script
 
 - **D6-018 — Refuse unsaved scenes and built-in scripts up front.** `Add
-  FlowBlocks` runs a preflight. Unsaved scenes get a save-first message; built-in
+  Block Code` runs a preflight. Unsaved scenes get a save-first message; built-in
   scripts get a "save the script to a .gd file first" message; user scripts with
   syntax errors are detected by compiling a probe copy and refused with a clear
   message. Built-in scripts are not auto-saved to a file because choosing a path
@@ -111,3 +111,33 @@ at the bottom.
   the plan and requires editor plugin/Scene dock integration that cannot be
   verified headlessly; it remains documented as a known gap in
   `MANUAL_TESTS.md` item 13.
+
+## Review remediation
+
+- **D6-024 — Planner ownership checks compare live and disk sources.** The
+  lifecycle extraction planner verifies disk hashes with the existing identity
+  helpers, compares attached generated and adopted-base source against disk
+  with line-ending normalization, and rejects unsaved in-memory changes with
+  distinct error codes. Scene and node provenance must match the recorded
+  adoption context. An omitted scene-path argument skips only the scene-path
+  comparison; the node path is always checked.
+- **D6-025 — Lifecycle bridges are shared and cleanup is dependency-aware.**
+  Compatible bridges are reused deterministically across extracted lifecycle
+  functions, records keep every dependent function, ambiguous owned
+  definitions fail safely, and cleanup refuses to remove a bridge while any
+  extracted function still references it.
+- **D6-026 — Script adoption remains experimental behind
+  `flowblocks/experimental`.** The setting defaults to `false` and hides
+  **Review Script Adoption**. The editor dialog stays read-only; lifecycle
+  extraction is not a completed user feature.
+
+## Undo and generated-script consistency
+
+- **D6-027 — Undo of Sync restores the pre-Apply transaction, not a clean
+  generated file.** If the saved generated file had manual edits before Apply,
+  Ctrl+Z restores the old blocks and that hand-edited generated file. The
+  edited-by-hand indicator returns because visual and generated states still
+  differ. Redo restores the synced blocks and clean generated file. Manual code
+  is never discarded to make the indicator disappear. Script loading reuses
+  and reloads the cached script resource in place when possible, reducing risk
+  to the editor Script Editor and scene resources during later saves.

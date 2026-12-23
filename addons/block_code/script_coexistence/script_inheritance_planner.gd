@@ -409,22 +409,29 @@ static func _instance_base_type(script) -> String:
 	return ""
 
 
+static func _owning_scene_root(node: Node) -> Node:
+	var root: Node = node
+	while root != null:
+		if not root.scene_file_path.is_empty():
+			return root
+		if root.owner == null:
+			return root
+		root = root.owner
+	return root
+
+
 static func _resolve_scene_path(node: Node, explicit_scene_path: String) -> String:
 	var scene := str(explicit_scene_path).strip_edges()
 	if not scene.is_empty():
 		return scene.simplify_path()
-	var root: Node = node
-	while root != null and root.owner != null:
-		root = root.owner
+	var root := _owning_scene_root(node)
 	if root != null and not root.scene_file_path.is_empty():
 		return root.scene_file_path.simplify_path()
 	return ""
 
 
 static func _node_path_for_plan(node: Node) -> NodePath:
-	var root: Node = node
-	while root != null and root.owner != null:
-		root = root.owner
+	var root := _owning_scene_root(node)
 	if root == null or root == node:
 		return NodePath(".")
 	return root.get_path_to(node)

@@ -24,6 +24,10 @@ window/stretch/mode="canvas_items"
 
 enabled=PackedStringArray("res://addons/block_code/plugin.cfg", "res://addons/gut/plugin.cfg", "res://addons/plugin_refresher/plugin.cfg")
 
+[flowblocks]
+
+experimental=false
+
 [internationalization]
 
 locale/translations=PackedStringArray("res://addons/block_code/locale/ar.po", "res://addons/block_code/locale/az.po", "res://addons/block_code/locale/bg.po", "res://addons/block_code/locale/bn.po", "res://addons/block_code/locale/ca.po", "res://addons/block_code/locale/cs.po", "res://addons/block_code/locale/de.po", "res://addons/block_code/locale/el.po", "res://addons/block_code/locale/eo.po", "res://addons/block_code/locale/es.po", "res://addons/block_code/locale/et.po", "res://addons/block_code/locale/fa.po", "res://addons/block_code/locale/fi.po", "res://addons/block_code/locale/fr.po", "res://addons/block_code/locale/ga.po", "res://addons/block_code/locale/gl.po", "res://addons/block_code/locale/he.po", "res://addons/block_code/locale/hi.po", "res://addons/block_code/locale/hu.po", "res://addons/block_code/locale/id.po", "res://addons/block_code/locale/it.po", "res://addons/block_code/locale/ja.po", "res://addons/block_code/locale/ka.po", "res://addons/block_code/locale/ko.po", "res://addons/block_code/locale/lt.po", "res://addons/block_code/locale/lv.po", "res://addons/block_code/locale/mr.po", "res://addons/block_code/locale/ms.po", "res://addons/block_code/locale/nb.po", "res://addons/block_code/locale/nl.po", "res://addons/block_code/locale/pl.po", "res://addons/block_code/locale/pt.po", "res://addons/block_code/locale/ro.po", "res://addons/block_code/locale/ru.po", "res://addons/block_code/locale/si.po", "res://addons/block_code/locale/sk.po", "res://addons/block_code/locale/sl.po", "res://addons/block_code/locale/sq.po", "res://addons/block_code/locale/sv.po", "res://addons/block_code/locale/sw.po", "res://addons/block_code/locale/ta.po", "res://addons/block_code/locale/th.po", "res://addons/block_code/locale/tr.po", "res://addons/block_code/locale/uk.po", "res://addons/block_code/locale/vi.po", "res://addons/block_code/locale/zh_CN.po", "res://addons/block_code/locale/zh_TW.po")

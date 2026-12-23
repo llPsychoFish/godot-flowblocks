@@ -67,6 +67,14 @@ func _write_text(path: String, text: String) -> void:
 	file.close()
 
 
+func _write_bytes(path: String, bytes: PackedByteArray) -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(path.get_base_dir()))
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	assert_not_null(file)
+	file.store_buffer(bytes)
+	file.close()
+
+
 func _load_script(path: String):
 	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
 
@@ -225,6 +233,11 @@ func _snapshot_read_only_state(setup: Dictionary) -> Dictionary:
 		"trees_count": block_script.block_serialization_trees.size(),
 		"tree_roots": [],
 		"provenance": block_script.adoption_provenance.duplicate_provenance(),
+		"provenance_fields": {
+			"scene_path": str(block_script.adoption_provenance.scene_path),
+			"node_path": str(block_script.adoption_provenance.node_path),
+			"managed_bridge_names": block_script.adoption_provenance.get_managed_bridge_names(),
+		},
 	}
 	for tree in block_script.block_serialization_trees:
 		var root = tree.root
@@ -297,6 +310,10 @@ func _assert_read_only_unchanged(setup: Dictionary, before: Dictionary) -> void:
 	assert_eq(provenance_after.adopted_base_sha256, provenance_before.adopted_base_sha256)
 	assert_eq(provenance_after.selected_functions, provenance_before.selected_functions)
 	assert_eq(provenance_after.acknowledged_review_items, provenance_before.acknowledged_review_items)
+	var provenance_fields: Dictionary = snapshot["provenance_fields"]
+	assert_eq(str(provenance_after.scene_path), str(provenance_fields["scene_path"]))
+	assert_eq(str(provenance_after.node_path), str(provenance_fields["node_path"]))
+	assert_eq(provenance_after.get_managed_bridge_names(), provenance_fields["managed_bridge_names"])
 
 
 func test_plan_no_super_extraction_is_read_only() -> void:
@@ -948,4 +965,243 @@ func test_nested_super_calls_are_blocked() -> void:
 	assert_true(_reason_codes(entry).has("unsupported_super_call"))
 	assert_false(bool(result["base_edit"]["changed"]))
 	_assert_read_only_unchanged(setup, before)
+	_cleanup_scene(setup)
+
+
+func test_valid_unchanged_ownership_chain_passes_read_only() -> void:
+	var setup := _commit_setup()
+	var before := _snapshot_read_only_state(setup)
+	var result: Dictionary = Planner.plan(setup["block_code"], null, SCENE_PATH)
+	assert_true(result["ok"], str(result.get("error", "")))
+	assert_eq(result["error_code"], "")
+	assert_true(result["complete"])
+	assert_true(result["read_only"])
+	assert_false(result["mutations_applied"])
+	_assert_read_only_unchanged(setup, before)
+	_cleanup_scene(setup)
+
+
+func test_unsaved_in_memory_generated_script_change_is_rejected_read_only() -> void:
+	var setup := _commit_setup()
+	var block_code = setup["block_code"]
+	var block_script = setup["block_script"]
+	var target: Node = setup["target"]
+	var generated_path := str(block_script.generated_script_path)
+	var disk_bytes := FileAccess.get_file_as_bytes(generated_path)
+	var disk_source := disk_bytes.get_string_from_utf8()
+	var header := Identity.parse_header(disk_source)
+	var modified_source := Identity.make_source(
+		str(header.get("body", "")) + "var unsaved_generated_marker := 1\n",
+		str(header.get("source_id", ""))
+	)
+	_write_text(generated_path, modified_source)
+	var live_script = _load_script(generated_path)
+	assert_not_null(live_script)
+	assert_true(str(live_script.get_source_code()).contains("unsaved_generated_marker"))
+	_write_bytes(generated_path, disk_bytes)
+	target.set_script(live_script)
+	var before := _snapshot_read_only_state(setup)
+	var result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Planner.ERROR_GENERATED_LIVE_SOURCE_MISMATCH)
+	_assert_read_only_unchanged(setup, before)
+	_cleanup_scene(setup)
+
+
+func test_unsaved_in_memory_adopted_base_change_is_rejected_read_only() -> void:
+	var setup := _commit_setup()
+	var block_code = setup["block_code"]
+	var target: Node = setup["target"]
+	var live_base = target.get_script().get_base_script()
+	assert_not_null(live_base)
+	live_base.source_code = str(live_base.get_source_code()) + "\n# unsaved adopted base marker\n"
+	assert_true(str(live_base.get_source_code()).contains("unsaved adopted base marker"))
+	var before := _snapshot_read_only_state(setup)
+	var result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Planner.ERROR_ADOPTED_BASE_LIVE_SOURCE_MISMATCH)
+	_assert_read_only_unchanged(setup, before)
+	_cleanup_scene(setup)
+
+
+func test_live_and_disk_generated_sources_changed_differently_are_rejected_read_only() -> void:
+	var setup := _commit_setup()
+	var block_code = setup["block_code"]
+	var block_script = setup["block_script"]
+	var target: Node = setup["target"]
+	var generated_path := str(block_script.generated_script_path)
+	var disk_source := FileAccess.get_file_as_string(generated_path)
+	var header := Identity.parse_header(disk_source)
+	var live_source := Identity.make_source(
+		str(header.get("body", "")) + "var live_only_marker := 1\n",
+		str(header.get("source_id", ""))
+	)
+	_write_text(generated_path, live_source)
+	var live_script = _load_script(generated_path)
+	assert_not_null(live_script)
+	var disk_changed := (disk_source + "\n# disk changed without updating the header\n").to_utf8_buffer()
+	_write_bytes(generated_path, disk_changed)
+	target.set_script(live_script)
+	var before := _snapshot_read_only_state(setup)
+	var result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_false(result["ok"])
+	assert_eq(result["error_code"], Planner.ERROR_GENERATED_MISMATCH)
+	_assert_read_only_unchanged(setup, before)
+	_cleanup_scene(setup)
+
+
+func test_missing_generated_or_adopted_base_files_fail_read_only() -> void:
+	var generated_setup := _commit_setup()
+	var generated_path := str(generated_setup["block_script"].generated_script_path)
+	assert_eq(DirAccess.remove_absolute(ProjectSettings.globalize_path(generated_path)), OK)
+	var generated_before := _snapshot_read_only_state(generated_setup)
+	var generated_result: Dictionary = Planner.plan(generated_setup["block_code"], null, SCENE_PATH)
+	assert_false(generated_result["ok"])
+	assert_eq(generated_result["error_code"], Planner.ERROR_GENERATED_READ_FAILED)
+	_assert_read_only_unchanged(generated_setup, generated_before)
+	_cleanup_scene(generated_setup)
+
+	var base_setup := _commit_setup()
+	var base_path := str(base_setup["block_script"].generated_base_script_path)
+	assert_eq(DirAccess.remove_absolute(ProjectSettings.globalize_path(base_path)), OK)
+	var base_before := _snapshot_read_only_state(base_setup)
+	var base_result: Dictionary = Planner.plan(base_setup["block_code"], null, SCENE_PATH)
+	assert_false(base_result["ok"])
+	assert_eq(base_result["error_code"], Planner.ERROR_ADOPTED_BASE_READ_FAILED)
+	_assert_read_only_unchanged(base_setup, base_before)
+	_cleanup_scene(base_setup)
+
+
+func test_invalid_generated_header_or_mismatched_source_id_fails_read_only() -> void:
+	var setup := _commit_setup()
+	var block_code = setup["block_code"]
+	var block_script = setup["block_script"]
+	var generated_path := str(block_script.generated_script_path)
+	var disk_source := FileAccess.get_file_as_string(generated_path)
+	var header := Identity.parse_header(disk_source)
+
+	_write_text(generated_path, "extends Node2D\nvar not_generated := true\n")
+	var header_before := _snapshot_read_only_state(setup)
+	var header_result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_false(header_result["ok"])
+	assert_eq(header_result["error_code"], Planner.ERROR_GENERATED_HEADER_INVALID)
+	_assert_read_only_unchanged(setup, header_before)
+
+	var mismatched_source := Identity.make_source(
+		str(header.get("body", "")), "res://tests/other_scene.tscn::OtherNode"
+	)
+	_write_text(generated_path, mismatched_source)
+	var source_id_before := _snapshot_read_only_state(setup)
+	var source_id_result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_false(source_id_result["ok"])
+	assert_eq(source_id_result["error_code"], Planner.ERROR_GENERATED_HEADER_INVALID)
+	_assert_read_only_unchanged(setup, source_id_before)
+	_cleanup_scene(setup)
+
+
+func test_scene_and_node_provenance_validate_original_and_omitted_scene_argument() -> void:
+	var setup := _commit_setup()
+	var block_code = setup["block_code"]
+	var before := _snapshot_read_only_state(setup)
+	var result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_true(result["ok"], str(result.get("error", "")))
+	assert_eq(result["provenance_scene_path"], SCENE_PATH)
+	assert_eq(result["provenance_node_path"], str(setup["node_name"]))
+	assert_eq(result["current_node_path"], str(setup["node_name"]))
+	var omitted_scene: Dictionary = Planner.plan(block_code, null, "")
+	assert_true(omitted_scene["ok"], str(omitted_scene.get("error", "")))
+	assert_true(omitted_scene["complete"])
+	_assert_read_only_unchanged(setup, before)
+
+	var different_scene: Dictionary = Planner.plan(
+		block_code, null, "res://tests/other_scene.tscn"
+	)
+	assert_false(different_scene["ok"])
+	assert_eq(different_scene["error_code"], Planner.ERROR_SCENE_PROVENANCE_MISMATCH)
+	_assert_read_only_unchanged(setup, before)
+	_cleanup_scene(setup)
+
+
+func test_duplicated_node_with_copied_provenance_is_rejected_read_only() -> void:
+	var setup := _commit_setup()
+	var target: Node = setup["target"]
+	var root: Node = setup["root"]
+	var before := _snapshot_read_only_state(setup)
+	var duplicate: Node = target.duplicate()
+	duplicate.name = str(target.name) + "_copy"
+	root.add_child(duplicate)
+	duplicate.owner = root
+	var duplicate_block_code = duplicate.get_node_or_null("BlockCode")
+	assert_not_null(duplicate_block_code)
+	var duplicate_block_script = duplicate_block_code.block_script
+	assert_not_null(duplicate_block_script)
+	var duplicate_provenance = duplicate_block_script.adoption_provenance
+	assert_not_null(duplicate_provenance)
+	var recorded_node_path := str(duplicate_provenance.node_path)
+	var recorded_scene_path := str(duplicate_provenance.scene_path)
+	var duplicate_result: Dictionary = Planner.plan(duplicate_block_code, null, SCENE_PATH)
+	assert_false(duplicate_result["ok"])
+	assert_eq(duplicate_result["error_code"], Planner.ERROR_NODE_PROVENANCE_MISMATCH)
+	assert_eq(str(duplicate_provenance.node_path), recorded_node_path)
+	assert_eq(str(duplicate_provenance.scene_path), recorded_scene_path)
+	var duplicate_omitted_scene: Dictionary = Planner.plan(duplicate_block_code, null, "")
+	assert_false(duplicate_omitted_scene["ok"])
+	assert_eq(duplicate_omitted_scene["error_code"], Planner.ERROR_NODE_PROVENANCE_MISMATCH)
+	_assert_read_only_unchanged(setup, before)
+	duplicate.free()
+	_cleanup_scene(setup)
+
+
+func test_moved_node_path_is_rejected_read_only() -> void:
+	var setup := _commit_setup()
+	var target: Node = setup["target"]
+	var root: Node = setup["root"]
+	var block_code = setup["block_code"]
+	var before := _snapshot_read_only_state(setup)
+	var holder := Node.new()
+	holder.name = "Holder"
+	root.add_child(holder)
+	holder.owner = root
+	target.owner = null
+	root.remove_child(target)
+	holder.add_child(target)
+	target.owner = root
+	var moved_result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_false(moved_result["ok"])
+	assert_eq(moved_result["error_code"], Planner.ERROR_NODE_PROVENANCE_MISMATCH)
+	assert_eq(
+		str(block_code.block_script.adoption_provenance.node_path),
+		str(before["block_script"]["provenance_fields"]["node_path"])
+	)
+	_assert_read_only_unchanged(setup, before)
+	_cleanup_scene(setup)
+
+
+func test_missing_scene_or_node_provenance_is_rejected_read_only() -> void:
+	var setup := _commit_setup()
+	var block_code = setup["block_code"]
+	var provenance = setup["block_script"].adoption_provenance
+	var original_scene_path := str(provenance.scene_path)
+	var original_node_path := str(provenance.node_path)
+	assert_false(original_scene_path.is_empty())
+	assert_false(original_node_path.is_empty())
+
+	provenance.scene_path = ""
+	var scene_before := _snapshot_read_only_state(setup)
+	var scene_result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_false(scene_result["ok"])
+	assert_eq(scene_result["error_code"], Planner.ERROR_MISSING_SCENE_PROVENANCE)
+	assert_eq(str(provenance.scene_path), "")
+	_assert_read_only_unchanged(setup, scene_before)
+
+	provenance.scene_path = original_scene_path
+	provenance.node_path = ""
+	var node_before := _snapshot_read_only_state(setup)
+	var node_result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_false(node_result["ok"])
+	assert_eq(node_result["error_code"], Planner.ERROR_MISSING_NODE_PROVENANCE)
+	assert_eq(str(provenance.node_path), "")
+	_assert_read_only_unchanged(setup, node_before)
+
+	provenance.node_path = original_node_path
 	_cleanup_scene(setup)

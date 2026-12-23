@@ -81,7 +81,7 @@ func test_adoption_paths_share_identity_inputs() -> void:
 	assert_ne(generated_path, adopted_base_path)
 	assert_true(Identity.is_managed_path(generated_path, Identity.GENERATED_ROOT))
 	assert_true(Identity.is_managed_path(adopted_base_path, Identity.GENERATED_ROOT))
-	assert_string_contains(adopted_base_path, "/Player_")
+	assert_string_contains(adopted_base_path, "/player_Player_")
 	assert_string_contains(adopted_base_path, "_adopted_base.gd")
 
 

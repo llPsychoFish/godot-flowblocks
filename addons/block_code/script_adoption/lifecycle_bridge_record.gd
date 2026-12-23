@@ -15,6 +15,7 @@ const KIND_EXPRESSION := "expression"
 @export var target_method: String = ""
 @export var bridge_kind: String = ""
 @export var source_function: String = ""
+@export var dependent_functions: Array[String] = []
 @export var parameters: Array[String] = []
 @export var arguments: String = ""
 @export var argument_count: int = 0
@@ -36,6 +37,7 @@ func duplicate_record():
 	copy.target_method = target_method
 	copy.bridge_kind = bridge_kind
 	copy.source_function = source_function
+	copy.dependent_functions.assign(dependent_functions)
 	copy.parameters.assign(parameters)
 	copy.arguments = arguments
 	copy.argument_count = argument_count
@@ -58,6 +60,7 @@ func to_dict() -> Dictionary:
 		"target_method": target_method,
 		"bridge_kind": bridge_kind,
 		"source_function": source_function,
+		"dependent_functions": dependent_functions.duplicate(),
 		"parameters": parameters.duplicate(),
 		"arguments": arguments,
 		"argument_count": argument_count,

@@ -41,12 +41,15 @@ node. Your script stays untouched. FlowBlocks writes its generated script under
 `res://generated/flowblocks/` and makes it extend your script (or, when you
 switch manually, makes your script extend the generated script).
 
-When you click **Add FlowBlocks** on a node that already has a script, the
+When you click **Add Block Code** on a node that already has a script, the
 panel tells you the script stays untouched and which generated file will be
 created. Adding is refused with a clear message for unsaved scenes, built-in
 (embedded) scripts, and scripts with syntax errors. After attaching, the panel
 shows **Attached to `res://...`** and buttons **Open my script** and **Open
 generated script**.
+
+These editor-panel steps need manual verification in the Godot editor. See
+`MANUAL_TESTS.md`.
 
 - **Signals you declare** in your handwritten script appear in the block picker
   under `Communication | Methods` as `when <signal> is emitted`. Attach blocks
@@ -94,13 +97,36 @@ GDScript**.
    problems were found.
 3. Click **Apply** to replace the visual-owned block data and regenerate the
    file, or **Cancel** to leave everything unchanged.
-4. Ctrl+Z undoes the block change and restores the previous generated file.
+4. Ctrl+Z restores the previous blocks and the generated file from before
+   **Apply**. If that earlier file had manual edits, those edits are restored
+   too and the edited-by-hand indicator appears again. Undo does not blend the
+   visual blocks with a clean generated file, and it never discards manual
+   code. Redo restores the synced blocks and generated file.
 
 Only managed FlowBlocks functions are converted back. Handwritten code and the
 handwritten base script are never changed. Unsupported statements are kept as
 raw-code blocks with their exact text. A backup of the hand-edited generated
 file is kept. Syntax errors, conflicting edits, or unrecognized top-level members
 are reported and refused without changing anything.
+
+Sync from GDScript needs a format version 2 generated file. If the panel says
+the generated file is format version 1, the panel and the Sync dialog show the
+steps to regenerate it as format version 2.
+
+Sync limitations: only managed FlowBlocks functions are converted. Handwritten
+code and the handwritten base script are never changed. Conflicting edits are
+refused with a review message, unsupported statements become raw-code blocks,
+and a backup of the hand-edited generated file is kept.
+
+## Experimental script adoption
+
+Script adoption is experimental and disabled by default. The project setting
+`flowblocks/experimental` hides **Review Script Adoption** unless it is `true`.
+When enabled, **Review Script Adoption** opens a read-only preflight and review
+dialog; it does not copy, attach, or rewrite scripts. It requires a saved scene
+and a `.gd` script, and some script features are blocked or need review. The
+original handwritten script is never modified. Lifecycle extraction is not
+completed and is not a user feature.
 
 ## High Level Blocks
 

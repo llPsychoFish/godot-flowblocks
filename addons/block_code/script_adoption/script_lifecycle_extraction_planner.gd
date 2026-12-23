@@ -49,8 +49,16 @@ const ERROR_ORIGINAL_CHANGED := "original_changed"
 const ERROR_ADOPTED_BASE_READ_FAILED := "adopted_base_read_failed"
 const ERROR_ADOPTED_BASE_CHANGED := "adopted_base_changed"
 const ERROR_ADOPTED_BASE_INVALID := "adopted_base_invalid"
+const ERROR_ADOPTED_BASE_LIVE_SOURCE_MISMATCH := "adopted_base_live_source_mismatch"
+const ERROR_GENERATED_READ_FAILED := "generated_read_failed"
+const ERROR_GENERATED_HEADER_INVALID := "generated_header_invalid"
+const ERROR_GENERATED_LIVE_SOURCE_MISMATCH := "generated_live_source_mismatch"
 const ERROR_GENERATED_MISMATCH := "generated_mismatch"
 const ERROR_OWNERSHIP_CHAIN_MISMATCH := "ownership_chain_mismatch"
+const ERROR_SCENE_PROVENANCE_MISMATCH := "scene_provenance_mismatch"
+const ERROR_NODE_PROVENANCE_MISMATCH := "node_provenance_mismatch"
+const ERROR_MISSING_SCENE_PROVENANCE := "missing_scene_provenance"
+const ERROR_MISSING_NODE_PROVENANCE := "missing_node_provenance"
 const ERROR_SOURCE_COVERAGE_INCOMPLETE := "source_coverage_incomplete"
 const ERROR_BRIDGE_OWNERSHIP_INVALID := "bridge_ownership_invalid"
 
@@ -91,8 +99,11 @@ const LIFECYCLE_SPECS := {
 ##   block_code_node - BlockCode node whose parent is the adopted target node.
 ##   selection_report - Optional confirmed A-2 selection report. When provided
 ##                      it must match provenance path, hash, and selection.
-##   scene_path - Optional scene path. Accepted for API symmetry and reported
-##                in the result; does not mutate anything.
+##   scene_path - Optional scene path. When non-empty, it must match the scene
+##                path recorded in adoption provenance. When empty, the scene
+##                path comparison is skipped, but provenance must still record
+##                a scene path. The recorded node path is always compared with
+##                the target node's current path; provenance is never rewritten.
 ##   options - Reserved for future read-only planner options.
 static func plan(
 	block_code_node,
@@ -145,6 +156,42 @@ static func plan(
 			result,
 			ERROR_OWNERSHIP_NOT_READY,
 			"Unsupported adoption provenance schema version: %d." % int(provenance.get("schema_version"))
+		)
+
+	var provenance_scene_path := _normalize_scene_path(provenance.get("scene_path"))
+	var provenance_node_path := _normalize_node_path(provenance.get("node_path"))
+	result["provenance_scene_path"] = provenance_scene_path
+	result["provenance_node_path"] = provenance_node_path
+	if provenance_scene_path.is_empty():
+		return _fail_result(
+			result,
+			ERROR_MISSING_SCENE_PROVENANCE,
+			"Adoption provenance has no recorded scene path."
+		)
+	if provenance_node_path.is_empty():
+		return _fail_result(
+			result,
+			ERROR_MISSING_NODE_PROVENANCE,
+			"Adoption provenance has no recorded node path."
+		)
+	var supplied_scene_path := _normalize_scene_path(scene_path)
+	if not supplied_scene_path.is_empty() and supplied_scene_path != provenance_scene_path:
+		return _fail_result(
+			result,
+			ERROR_SCENE_PROVENANCE_MISMATCH,
+			"The supplied scene path '%s' does not match the scene path recorded in adoption provenance ('%s')." % [
+				supplied_scene_path, provenance_scene_path
+			]
+		)
+	var current_node_path := _current_node_path(target)
+	result["current_node_path"] = current_node_path
+	if current_node_path != provenance_node_path:
+		return _fail_result(
+			result,
+			ERROR_NODE_PROVENANCE_MISMATCH,
+			"The target node path '%s' does not match the node path recorded in adoption provenance ('%s')." % [
+				current_node_path, provenance_node_path
+			]
 		)
 
 	var original_path := str(provenance.get("original_script_path")).strip_edges().simplify_path()
@@ -250,7 +297,7 @@ static func plan(
 	if not bool(generated_read.get("ok", false)):
 		return _fail_result(
 			result,
-			ERROR_GENERATED_MISMATCH,
+			ERROR_GENERATED_READ_FAILED,
 			str(generated_read.get("error", "The generated ownership script could not be read."))
 		)
 	var generated_encoding := Store.validate_utf8_bytes(generated_read.get("bytes", PackedByteArray()))
@@ -268,13 +315,20 @@ static func plan(
 		or not bool(generated_header.get("valid", false))
 		or not bool(generated_header.get("supported", false))
 		or str(generated_header.get("source_id", "")) != source_id
-		or not bool(generated_header.get("body_hash_matches", false))
+	):
+		return _fail_result(
+			result,
+			ERROR_GENERATED_HEADER_INVALID,
+			"The generated ownership script header is invalid or does not match adoption provenance."
+		)
+	if (
+		not bool(generated_header.get("body_hash_matches", false))
 		or not bool(generated_header.get("header_hash_matches", false))
 	):
 		return _fail_result(
 			result,
 			ERROR_GENERATED_MISMATCH,
-			"The generated ownership script header is invalid or does not match adoption provenance."
+			"The generated ownership script body or header hash does not match its header metadata."
 		)
 	var metadata_generated_source := str(block_script.get("generated_script"))
 	if not metadata_generated_source.is_empty() and metadata_generated_source != generated_source:
@@ -300,12 +354,17 @@ static func plan(
 		)
 
 	var chain_check := _validate_ownership_chain(
-		target, generated_path, base_path, source_id
+		target,
+		generated_path,
+		base_path,
+		source_id,
+		generated_source,
+		base_source
 	)
 	if not bool(chain_check.get("ok", false)):
 		return _fail_result(
 			result,
-			ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			str(chain_check.get("error_code", ERROR_OWNERSHIP_CHAIN_MISMATCH)),
 			str(chain_check.get("error", "The target node is not attached to the recorded ownership chain."))
 		)
 	var base_script_obj = chain_check.get("base_script", null)
@@ -374,6 +433,30 @@ static func plan(
 			identifiers[existing_name] = true
 			bridge_reserved[existing_name] = true
 	var bridge_counters := {}
+	var bridge_registry := {}
+	for existing_record in existing_bridge_records:
+		if not (existing_record is LifecycleBridgeRecord):
+			continue
+		var existing_newline := BridgeGenerator.newline_style_for(existing_record.definition)
+		var existing_key := BridgeGenerator.signature_key(
+			existing_record.target_method,
+			existing_record.bridge_kind,
+			existing_record.argument_count,
+			existing_newline
+		)
+		bridge_registry[existing_key] = {
+			"name": existing_record.name,
+			"target_method": existing_record.target_method,
+			"bridge_kind": existing_record.bridge_kind,
+			"argument_count": existing_record.argument_count,
+			"definition": existing_record.definition,
+			"definition_sha256": existing_record.definition_sha256,
+			"newline_style": existing_newline,
+			"record": existing_record.duplicate_record(),
+			"new": false,
+			"reused": true,
+			"used": false,
+		}
 
 	var functions: Array = []
 	for selected_name in provenance_selected:
@@ -389,6 +472,7 @@ static func plan(
 			identifiers,
 			bridge_reserved,
 			bridge_counters,
+			bridge_registry,
 			base_path,
 			actual_base_sha256
 		)
@@ -427,9 +511,10 @@ static func plan(
 	}
 
 	var global_bridges: Array = []
-	for entry in extractable_entries:
-		for bridge in entry.get("bridges", []):
-			global_bridges.append(bridge)
+	for key in bridge_registry.keys():
+		var registry_entry: Dictionary = bridge_registry[key]
+		if bool(registry_entry.get("used", false)):
+			global_bridges.append(_bridge_dict_from_registry_entry(registry_entry))
 	global_bridges.sort_custom(func(a, b):
 		if int(a.get("source_start_offset", 0)) != int(b.get("source_start_offset", 0)):
 			return int(a.get("source_start_offset", 0)) < int(b.get("source_start_offset", 0))
@@ -472,6 +557,9 @@ static func _base_result() -> Dictionary:
 		"options": {},
 		"ownership_state": "",
 		"provenance": null,
+		"provenance_scene_path": "",
+		"provenance_node_path": "",
+		"current_node_path": "",
 		"selection_report": {},
 		"block_script": null,
 		"target": null,
@@ -535,6 +623,41 @@ static func _fail_result(result: Dictionary, code: String, message: String) -> D
 	return result
 
 
+static func _normalize_scene_path(value) -> String:
+	var path := str(value).strip_edges()
+	if path.is_empty():
+		return ""
+	return path.simplify_path()
+
+
+static func _normalize_node_path(value) -> String:
+	var raw := str(value).strip_edges()
+	if raw.is_empty():
+		return ""
+	raw = raw.replace("\\", "/")
+	while raw.begins_with("./"):
+		raw = raw.trim_prefix("./")
+	if raw.is_empty() or raw == ".":
+		return "."
+	var segments: Array[String] = []
+	for segment in raw.split("/", true):
+		if segment.is_empty() or segment == ".":
+			continue
+		segments.append(segment)
+	if segments.is_empty():
+		return "."
+	return "/".join(segments)
+
+
+static func _current_node_path(target: Node) -> String:
+	var root: Node = target
+	while root != null and root.owner != null:
+		root = root.owner
+	if root == null or root == target:
+		return "."
+	return _normalize_node_path(root.get_path_to(target))
+
+
 static func _normalize_selection_report(selection_report) -> Dictionary:
 	if selection_report is Dictionary:
 		return selection_report
@@ -593,25 +716,62 @@ static func _validate_ownership_chain(
 	generated_path: String,
 	base_path: String,
 	source_id: String,
+	verified_generated_source: String,
+	verified_base_source: String,
 ) -> Dictionary:
 	var target_script = target.get_script()
 	if target_script == null or not (target_script is GDScript):
-		return {"ok": false, "error": "The target node has no attached GDScript."}
+		return {
+			"ok": false,
+			"error_code": ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			"error": "The target node has no attached GDScript.",
+		}
 	if str(target_script.resource_path).simplify_path() != generated_path:
-		return {"ok": false, "error": "The target node is not attached to the recorded generated script."}
-	var attached_header := Identity.parse_header(target_script.get_source_code())
+		return {
+			"ok": false,
+			"error_code": ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			"error": "The target node is not attached to the recorded generated script.",
+		}
+	var live_generated_source := str(target_script.get_source_code())
+	var attached_header := Identity.parse_header(live_generated_source)
 	if (
-		not bool(attached_header.get("valid", false))
+		not bool(attached_header.get("is_generated", false))
+		or not bool(attached_header.get("valid", false))
 		or not bool(attached_header.get("supported", false))
 		or str(attached_header.get("source_id", "")) != source_id
 	):
-		return {"ok": false, "error": "The attached generated script header is invalid."}
+		return {
+			"ok": false,
+			"error_code": ERROR_GENERATED_HEADER_INVALID,
+			"error": "The attached generated script header is invalid.",
+		}
+	if Identity._normalize_newlines(live_generated_source) != Identity._normalize_newlines(verified_generated_source):
+		return {
+			"ok": false,
+			"error_code": ERROR_GENERATED_LIVE_SOURCE_MISMATCH,
+			"error": "The attached generated script has unsaved in-memory changes that do not match the verified generated file on disk.",
+		}
 	var base_script = target_script.get_base_script()
 	if base_script == null or not (base_script is GDScript):
-		return {"ok": false, "error": "The attached generated script has no recorded adopted base script."}
+		return {
+			"ok": false,
+			"error_code": ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			"error": "The attached generated script has no recorded adopted base script.",
+		}
 	if str(base_script.resource_path).simplify_path() != base_path:
-		return {"ok": false, "error": "The attached generated script does not extend the recorded adopted base script."}
-	return {"ok": true, "error": "", "base_script": base_script}
+		return {
+			"ok": false,
+			"error_code": ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			"error": "The attached generated script does not extend the recorded adopted base script.",
+		}
+	var live_base_source := str(base_script.get_source_code())
+	if Identity._normalize_newlines(live_base_source) != Identity._normalize_newlines(verified_base_source):
+		return {
+			"ok": false,
+			"error_code": ERROR_ADOPTED_BASE_LIVE_SOURCE_MISMATCH,
+			"error": "The attached adopted base script has unsaved in-memory changes that do not match the verified adopted base file on disk.",
+		}
+	return {"ok": true, "error_code": "", "error": "", "base_script": base_script}
 
 
 static func _discover_top_level_functions(source: String, parser) -> Dictionary:
@@ -959,6 +1119,7 @@ static func _plan_function(
 	identifiers: Dictionary,
 	bridge_reserved: Dictionary,
 	bridge_counters: Dictionary,
+	bridge_registry: Dictionary,
 	base_path: String = "",
 	base_sha256_before: String = "",
 ) -> Dictionary:
@@ -1113,6 +1274,7 @@ static func _plan_function(
 		if reasons.is_empty():
 			var local_counters: Dictionary = bridge_counters.duplicate(true)
 			var local_reserved: Dictionary = bridge_reserved.duplicate(true)
+			var local_registry: Dictionary = _clone_bridge_registry(bridge_registry)
 			var planned_bridges: Array = []
 			var newline_style := BridgeGenerator.newline_style_for(base_source)
 			for call_index in range(super_calls.size()):
@@ -1123,32 +1285,63 @@ static func _plan_function(
 					if bool(call.get("expression_context", false))
 					else BridgeGenerator.KIND_STATEMENT
 				)
-				var bridge_name := BridgeGenerator.allocate_name(
-					target_method, identifiers, local_reserved, local_counters
+				var argument_count := int(call.get("argument_count", 0))
+				var signature_key := BridgeGenerator.signature_key(
+					target_method, bridge_kind, argument_count, newline_style
 				)
+				var registry_entry: Dictionary = local_registry.get(signature_key, {})
+				var bridge_name := ""
+				if registry_entry.is_empty():
+					bridge_name = BridgeGenerator.allocate_name(
+						target_method, identifiers, local_reserved, local_counters
+					)
+					var record := BridgeGenerator.make_record(
+						bridge_name,
+						target_method,
+						bridge_kind,
+						argument_count,
+						name,
+						str(call.get("call_text", "")),
+						str(call.get("arguments", "")),
+						int(call.get("start_offset", 0)),
+						int(call.get("end_offset", 0)),
+						int(call.get("line", 0)),
+						int(call.get("column", 0)),
+						newline_style,
+						base_path,
+						base_sha256_before
+					)
+					_ensure_dependent_function(record, name)
+					registry_entry = {
+						"name": bridge_name,
+						"target_method": target_method,
+						"bridge_kind": bridge_kind,
+						"argument_count": argument_count,
+						"definition": record.definition,
+						"definition_sha256": record.definition_sha256,
+						"newline_style": newline_style,
+						"record": record,
+						"new": true,
+						"reused": false,
+						"used": true,
+					}
+					local_registry[signature_key] = registry_entry
+					planned_bridges.append(_bridge_dict_from_registry_entry(registry_entry))
+				else:
+					bridge_name = str(registry_entry.get("name", ""))
+					var existing_record = registry_entry.get("record", null)
+					if existing_record is LifecycleBridgeRecord:
+						var updated_record: LifecycleBridgeRecord = existing_record.duplicate_record()
+						_ensure_dependent_function(updated_record, name)
+						registry_entry["record"] = updated_record
+					registry_entry["used"] = true
+					if not bool(registry_entry.get("new", false)):
+						registry_entry["reused"] = true
+					local_registry[signature_key] = registry_entry
 				call["bridge_kind"] = bridge_kind
 				call["bridge_name"] = bridge_name
-				var argument_count := int(call.get("argument_count", 0))
-				var record := BridgeGenerator.make_record(
-					bridge_name,
-					target_method,
-					bridge_kind,
-					argument_count,
-					name,
-					str(call.get("call_text", "")),
-					str(call.get("arguments", "")),
-					int(call.get("start_offset", 0)),
-					int(call.get("end_offset", 0)),
-					int(call.get("line", 0)),
-					int(call.get("column", 0)),
-					newline_style,
-					base_path,
-					base_sha256_before
-				)
-				var bridge: Dictionary = record.to_dict()
-				bridge["record"] = record
-				planned_bridges.append(bridge)
-				call["bridge_definition"] = record.definition
+				call["bridge_definition"] = str(registry_entry.get("definition", ""))
+				call["bridge_reused"] = bool(registry_entry.get("reused", false))
 			var transformed_body := _replace_super_calls(body_source, super_calls)
 			entry["transformed_body"] = transformed_body
 			var transformed_conversion := _conversion_info(transformed_body, conversion_context)
@@ -1175,6 +1368,9 @@ static func _plan_function(
 				bridge_reserved.clear()
 				for key in local_reserved.keys():
 					bridge_reserved[key] = local_reserved[key]
+				bridge_registry.clear()
+				for key in local_registry.keys():
+					bridge_registry[key] = local_registry[key]
 	if not entry["original_conversion"].is_empty() and entry["transformed_conversion"].is_empty():
 		entry["transformed_conversion"] = entry["original_conversion"].duplicate(true)
 	if entry["conversion"].is_empty():
@@ -1194,6 +1390,45 @@ static func _plan_function(
 			call["bridge_definition"] = ""
 		entry["bridges"] = []
 	return entry
+
+
+static func _clone_bridge_registry(registry: Dictionary) -> Dictionary:
+	var clone := {}
+	for key in registry.keys():
+		var source_entry: Dictionary = registry[key]
+		var entry: Dictionary = source_entry.duplicate(false)
+		var record = source_entry.get("record", null)
+		if record is LifecycleBridgeRecord:
+			entry["record"] = record.duplicate_record()
+		clone[key] = entry
+	return clone
+
+
+static func _ensure_dependent_function(record, function_name: String) -> void:
+	if record == null or not (record is LifecycleBridgeRecord):
+		return
+	var clean_name := function_name.strip_edges()
+	if clean_name.is_empty():
+		return
+	if record.source_function.strip_edges().is_empty():
+		record.source_function = clean_name
+	if not record.dependent_functions.has(clean_name):
+		record.dependent_functions.append(clean_name)
+
+
+static func _bridge_dict_from_registry_entry(entry: Dictionary) -> Dictionary:
+	var record = entry.get("record", null)
+	var result: Dictionary = record.to_dict() if record is LifecycleBridgeRecord else {}
+	result["name"] = str(entry.get("name", ""))
+	result["target_method"] = str(entry.get("target_method", ""))
+	result["bridge_kind"] = str(entry.get("bridge_kind", ""))
+	result["argument_count"] = int(entry.get("argument_count", 0))
+	result["definition"] = str(entry.get("definition", ""))
+	result["definition_sha256"] = str(entry.get("definition_sha256", ""))
+	result["record"] = record
+	result["reused"] = bool(entry.get("reused", false))
+	result["new"] = bool(entry.get("new", false))
+	return result
 
 
 static func _reason(code: String, message: String) -> Dictionary:

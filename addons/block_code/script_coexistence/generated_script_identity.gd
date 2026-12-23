@@ -108,6 +108,7 @@ static func parse_header(source: String) -> Dictionary:
 		"body": "",
 		"body_hash_matches": false,
 		"header_hash_matches": false,
+		"user_modified": false,
 		"error": "",
 	}
 	var normalized := _normalize_newlines(source)
@@ -170,6 +171,9 @@ static func parse_header(source: String) -> Dictionary:
 	result.header_hash = compute_header_hash(result.version, result.source_id, result.stored_body_hash)
 	result.header_hash_matches = result.header_hash == result.stored_header_hash
 	result.valid = true
+	result.user_modified = (
+		not result.body_hash_matches or not result.header_hash_matches
+	)
 	return result
 
 
@@ -282,15 +286,16 @@ static func generated_path_for(
 				result.error = "Node path must not contain empty or parent segments."
 				return result
 	var source_id := "%s::%s" % [scene, raw_node_path]
+	var scene_slug := sanitize_node_path(scene_base_name)
 	var node_slug := sanitize_node_path(raw_node_path)
 	var suffix := source_id.sha256_text().substr(0, 12)
-	node_slug = "%s_%s" % [node_slug, suffix]
+	var file_slug := "%s_%s_%s" % [scene_slug, node_slug, suffix]
 	var path_parts: Array[String] = [normalized_root]
 	var scene_dir := relative_scene.get_base_dir()
 	if not scene_dir.is_empty() and scene_dir != ".":
 		path_parts.append(scene_dir)
 	path_parts.append(scene_base_name)
-	path_parts.append(node_slug + "_blocks.gd")
+	path_parts.append(file_slug + "_blocks.gd")
 	var result_path := "/".join(path_parts).simplify_path()
 	if not is_managed_path(result_path, normalized_root):
 		result.error = "Generated path is outside the managed root."

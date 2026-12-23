@@ -4,6 +4,7 @@ const BlockScriptSerialization = preload("res://addons/block_code/serialization/
 const BlockCode = preload("res://addons/block_code/block_code_node/block_code.gd")
 const Applier = preload("res://addons/block_code/script_coexistence/script_coexistence_applier.gd")
 const Identity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
+const Store = preload("res://addons/block_code/script_coexistence/generated_script_store.gd")
 const ScriptSyncWorkflow = preload("res://addons/block_code/script_sync/script_sync_workflow.gd")
 const ASTList = preload("res://addons/block_code/code_generation/ast_list.gd")
 const BlockAST = preload("res://addons/block_code/code_generation/block_ast.gd")
@@ -106,6 +107,31 @@ func _print_node(text: String) -> BlockAST.ASTNode:
 	node.data = BlocksCatalog.get_block(&"print")
 	node.arguments = {"text": text}
 	return node
+
+
+func _collect_print_texts(node, found: Array) -> void:
+	if node == null:
+		return
+	if str(node.name) == "print":
+		found.append(str(node.arguments.get("text", "")))
+	for child in node.children:
+		_collect_print_texts(child, found)
+
+
+func _all_print_texts(block_script) -> Array:
+	var found: Array = []
+	for tree in block_script.block_serialization_trees:
+		_collect_print_texts(tree.root, found)
+	return found
+
+
+func _manual_add_print(source: String, text: String = "Manual Test Edit") -> String:
+	var result := source.replace(
+		"print('Visual')",
+		"print('Visual')\n\tprint('%s')" % text
+	)
+	assert_ne(result, source)
+	return result
 
 
 func _make_fixture(
@@ -362,6 +388,50 @@ func test_sync_preview_message_and_edited_indicator() -> void:
 	_free_fixture(fixture)
 
 
+func test_v1_generated_file_reports_clear_regeneration_steps() -> void:
+	var fixture := _make_fixture(false, "Visual")
+	var generated_path: String = fixture["generated_path"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	var block_code: BlockCode = fixture["block_code"]
+	var parsed := Identity.parse_header(_read_text(generated_path))
+	var v1_source := Identity.make_source(
+		str(parsed["body"]), str(parsed["source_id"]), 1
+	)
+	_write_text(generated_path, v1_source)
+	var original := _read_text(generated_path)
+
+	var preview: Dictionary = ScriptSyncWorkflow.apply_sync(
+		block_code, SCENE_PATH, {"managed_root": TEST_ROOT}
+	)
+	assert_false(preview.get("ok", true))
+	assert_eq(preview.get("error_code"), "unsupported_format_version")
+	var message := str(preview.get("error_text", ""))
+	assert_string_contains(message, "format version 1")
+	assert_string_contains(message, "format version 2")
+	assert_string_contains(message, "regenerate")
+	assert_string_contains(message, "save the scene")
+	assert_string_contains(message, "Sync from GDScript")
+
+	var committed: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code, SCENE_PATH, null, {"managed_root": TEST_ROOT}
+	)
+	assert_false(committed.get("ok", true))
+	assert_eq(committed.get("error_code"), "unsupported_format_version")
+	assert_eq(_read_text(generated_path), original)
+
+	var panel_script = load("res://addons/block_code/ui/main_panel.gd")
+	assert_not_null(panel_script)
+	var panel = panel_script.new()
+	var indicator: String = panel_script.generated_edit_indicator(block_script)
+	assert_string_contains(indicator, "format version 1")
+	assert_string_contains(indicator, "regenerate")
+	var dialog_text: String = panel._sync_result_message(preview)
+	assert_string_contains(dialog_text, "format version 1")
+	assert_string_contains(dialog_text, "regenerate")
+	panel.free()
+	_free_fixture(fixture)
+
+
 func test_refuses_cleanly_on_unrecognized_top_level_members() -> void:
 	var fixture := _make_fixture(false, "Visual")
 	var generated_path: String = fixture["generated_path"]
@@ -389,4 +459,166 @@ func test_refuses_cleanly_on_unrecognized_top_level_members() -> void:
 	assert_false(result.get("ok", true))
 	assert_eq(_read_text(generated_path), edited)
 	assert_true(block_script.block_serialization_trees == trees_before)
+	_free_fixture(fixture)
+
+
+func test_sync_manual_edit_undo_redo_preserves_manual_source_and_baselines() -> void:
+	var fixture := _make_fixture(false, "Visual")
+	var generated_path: String = fixture["generated_path"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	var block_code: BlockCode = fixture["block_code"]
+	var original_source := _read_text(generated_path)
+	var original_inline: String = block_script.generated_script
+	var original_hash: String = block_script.generated_script_body_hash
+	var original_baseline_count: int = block_script.managed_function_baselines.size()
+	var original_baseline_source: String = block_script.managed_function_baselines[0].source
+	var edited := _manual_add_print(original_source)
+	_write_text(generated_path, edited)
+
+	var panel_script = load("res://addons/block_code/ui/main_panel.gd")
+	assert_not_null(panel_script)
+	var panel = panel_script.new()
+	assert_string_contains(panel_script.generated_edit_indicator(block_script), "edited by hand")
+
+	var undo_redo := UndoRedo.new()
+	var result: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code,
+		SCENE_PATH,
+		undo_redo,
+		{"managed_root": TEST_ROOT, "require_confirmation": true, "confirmed": true}
+	)
+	assert_true(result.get("ok", false), str(result.get("errors", [])))
+	assert_eq(_all_print_texts(block_script), ["Visual", "Manual Test Edit"])
+	var applied_source := _read_text(generated_path)
+	assert_true(Identity.parse_header(applied_source).get("valid", false))
+	assert_false(bool(Store.read(generated_path).get("user_modified", true)))
+	assert_string_contains(block_script.managed_function_baselines[0].source, "Manual Test Edit")
+	assert_eq(panel_script.generated_edit_indicator(block_script), "")
+
+	assert_true(undo_redo.has_undo())
+	assert_true(undo_redo.undo())
+	# Undo restores the pre-sync state: old visual blocks and the saved
+	# hand-edited generated file. It must not silently discard the manual edit.
+	assert_eq(_all_print_texts(block_script), ["Visual"])
+	assert_eq(_read_text(generated_path), edited)
+	assert_true(bool(Store.read(generated_path).get("user_modified", false)))
+	assert_eq(block_script.generated_script, original_inline)
+	assert_eq(block_script.generated_script_body_hash, original_hash)
+	assert_eq(block_script.managed_function_baselines.size(), original_baseline_count)
+	assert_eq(block_script.managed_function_baselines[0].source, original_baseline_source)
+	assert_string_contains(panel_script.generated_edit_indicator(block_script), "edited by hand")
+
+	assert_true(undo_redo.has_redo())
+	assert_true(undo_redo.redo())
+	assert_eq(_all_print_texts(block_script), ["Visual", "Manual Test Edit"])
+	assert_eq(_read_text(generated_path), applied_source)
+	assert_false(bool(Store.read(generated_path).get("user_modified", true)))
+	assert_eq(block_script.generated_script, applied_source)
+	assert_string_contains(block_script.managed_function_baselines[0].source, "Manual Test Edit")
+	assert_eq(panel_script.generated_edit_indicator(block_script), "")
+
+	undo_redo.free()
+	panel.free()
+	_free_fixture(fixture)
+
+
+func test_sync_undo_save_and_reopen_keeps_manual_source_and_old_blocks() -> void:
+	var fixture := _make_fixture(false, "Visual")
+	var root: Node = fixture["root"]
+	var generated_path: String = fixture["generated_path"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	var block_code: BlockCode = fixture["block_code"]
+	block_code.owner = root
+	var original_source := _read_text(generated_path)
+	var original_baseline_source: String = block_script.managed_function_baselines[0].source
+	var edited := _manual_add_print(original_source)
+	_write_text(generated_path, edited)
+
+	var undo_redo := UndoRedo.new()
+	var result: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code,
+		SCENE_PATH,
+		undo_redo,
+		{"managed_root": TEST_ROOT, "require_confirmation": true, "confirmed": true}
+	)
+	assert_true(result.get("ok", false), str(result.get("errors", [])))
+	assert_true(undo_redo.undo())
+
+	var packed := PackedScene.new()
+	assert_eq(packed.pack(root), OK)
+	var saved_scene_path := TEST_ROOT + "sync_undo_saved.tscn"
+	assert_eq(ResourceSaver.save(packed, saved_scene_path), OK)
+	assert_true(FileAccess.file_exists(saved_scene_path))
+	assert_eq(_read_text(generated_path), edited)
+
+	var reopened_packed = ResourceLoader.load(
+		saved_scene_path, "", ResourceLoader.CACHE_MODE_IGNORE
+	)
+	assert_not_null(reopened_packed)
+	var reopened_root: Node = reopened_packed.instantiate()
+	assert_not_null(reopened_root)
+	var reopened_code = reopened_root.get_node("Player/BlockCode")
+	assert_not_null(reopened_code)
+	var reopened_script: BlockScriptSerialization = reopened_code.block_script
+	assert_not_null(reopened_script)
+	assert_eq(_all_print_texts(reopened_script), ["Visual"])
+	assert_eq(reopened_script.generated_script_path, generated_path)
+	assert_eq(reopened_script.managed_function_baselines[0].source, original_baseline_source)
+	assert_eq(_read_text(generated_path), edited)
+	var panel_script = load("res://addons/block_code/ui/main_panel.gd")
+	assert_string_contains(panel_script.generated_edit_indicator(reopened_script), "edited by hand")
+
+	reopened_root.free()
+	undo_redo.free()
+	_free_fixture(fixture)
+
+
+func test_sync_undo_then_sync_again_preserves_manual_edit() -> void:
+	var fixture := _make_fixture(false, "Visual")
+	var generated_path: String = fixture["generated_path"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	var block_code: BlockCode = fixture["block_code"]
+	var edited := _manual_add_print(_read_text(generated_path))
+	_write_text(generated_path, edited)
+
+	var undo_redo := UndoRedo.new()
+	var first: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code,
+		SCENE_PATH,
+		undo_redo,
+		{"managed_root": TEST_ROOT, "require_confirmation": true, "confirmed": true}
+	)
+	assert_true(first.get("ok", false), str(first.get("errors", [])))
+	assert_true(undo_redo.undo())
+	assert_eq(_read_text(generated_path), edited)
+	assert_eq(_all_print_texts(block_script), ["Visual"])
+
+	var preview: Dictionary = ScriptSyncWorkflow.apply_sync(
+		block_code, SCENE_PATH, {"managed_root": TEST_ROOT}
+	)
+	assert_true(preview.get("ok", false), str(preview.get("errors", [])))
+	assert_eq(preview.get("status"), ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT)
+	assert_eq(preview.get("matched_blocks"), 2)
+	assert_eq(preview.get("raw_code_blocks"), 0)
+	assert_eq(preview.get("unrecognized_members", []), [])
+
+	var second: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code,
+		SCENE_PATH,
+		undo_redo,
+		{"managed_root": TEST_ROOT, "require_confirmation": true, "confirmed": true}
+	)
+	assert_true(second.get("ok", false), str(second.get("errors", [])))
+	assert_eq(_all_print_texts(block_script), ["Visual", "Manual Test Edit"])
+	var source := _read_text(generated_path)
+	assert_string_contains(source, "print('Manual Test Edit')")
+	var parsed := Identity.parse_header(source)
+	assert_true(parsed.get("valid", false))
+	assert_false(parsed.get("user_modified", false))
+	assert_string_contains(block_script.managed_function_baselines[0].source, "Manual Test Edit")
+	var backup_path := str(second.get("backup_path", ""))
+	assert_false(backup_path.is_empty())
+	assert_eq(_read_text(backup_path), edited)
+
+	undo_redo.free()
 	_free_fixture(fixture)

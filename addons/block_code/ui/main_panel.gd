@@ -35,12 +35,14 @@ const ScriptAdoptionDialog = preload("res://addons/block_code/ui/script_adoption
 @onready var _generated_status_label: Label = %GeneratedStatusLabel
 @onready var _open_user_script_button: Button = %OpenUserScriptButton
 @onready var _open_generated_script_button: Button = %OpenGeneratedScriptButton
+@onready var _show_in_filesystem_button: Button = %ShowInFileSystemButton
 
 @onready var _icon_delete := EditorInterface.get_editor_theme().get_icon("Remove", "EditorIcons")
 @onready var _icon_collapse := EditorInterface.get_editor_theme().get_icon("Back", "EditorIcons")
 @onready var _icon_expand := EditorInterface.get_editor_theme().get_icon("Forward", "EditorIcons")
 
 const Constants = preload("res://addons/block_code/ui/constants.gd")
+const EXPERIMENTAL_SETTING := "flowblocks/experimental"
 
 var _block_code_nodes: Array
 var _collapsed: bool = false
@@ -133,6 +135,9 @@ func _sync_preview_message(result: Dictionary) -> String:
 		lines.append("The blocks and the generated script already match.")
 	elif status == ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT:
 		lines.append("Your saved GDScript edits will replace the visual-owned blocks.")
+		lines.append(
+			"Undo restores the previous blocks and generated file, including manual edits in that file."
+		)
 	return "\n".join(lines)
 
 
@@ -145,6 +150,8 @@ static func generated_edit_indicator(block_script) -> String:
 	var info: Dictionary = GeneratedScriptStore.read(path)
 	if not bool(info.get("exists", false)):
 		return ""
+	if int(info.get("version", 0)) == 1:
+		return ScriptSyncWorkflow.format_version_message(1)
 	if bool(info.get("user_modified", false)):
 		return "Generated script was edited by hand. Sync from GDScript to apply."
 	return ""
@@ -210,7 +217,7 @@ func _sync_result_message(result: Dictionary) -> String:
 	var lines: Array[String] = []
 	match str(result.get("status", "")):
 		ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT:
-			lines.append("Saved GDScript changes were found. Import is not applied by this action yet.")
+			lines.append("Saved GDScript changes were found.")
 		ScriptSyncWorkflow.STATUS_REQUIRES_REVIEW:
 			lines.append("The saved GDScript and the blocks contain conflicting changes. Review is required before import.")
 		ScriptSyncWorkflow.STATUS_VISUAL_ONLY_CHANGES:
@@ -374,15 +381,94 @@ func _update_attached_script_ui() -> void:
 	if _open_user_script_button != null:
 		_open_user_script_button.visible = not base_path.is_empty()
 		_open_user_script_button.disabled = base_path.is_empty()
+	var inspection := inspect_generated_script(_context.block_code_node, block_script)
 	if _open_generated_script_button != null:
-		var generated_path := str(block_script.generated_script_path) if block_script != null else ""
-		_open_generated_script_button.visible = not generated_path.is_empty()
-		_open_generated_script_button.disabled = generated_path.is_empty()
+		var has_path := not str(inspection["path"]).is_empty()
+		_open_generated_script_button.visible = has_path
+		_open_generated_script_button.disabled = not bool(inspection["can_open"])
+		_open_generated_script_button.tooltip_text = str(inspection["message"])
+	if _show_in_filesystem_button != null:
+		var has_path := not str(inspection["path"]).is_empty()
+		_show_in_filesystem_button.visible = has_path
+		_show_in_filesystem_button.disabled = not bool(inspection["can_show_in_filesystem"])
+		_show_in_filesystem_button.tooltip_text = str(inspection["message"])
 	if _generated_status_label != null:
 		var indicator := generated_edit_indicator(block_script)
 		var status := attached_script_status(block_script, indicator)
+		var insp_status := str(inspection["status"])
+		if insp_status in ["missing", "invalid", "source_id_mismatch"]:
+			status = str(inspection["message"])
+		elif status.is_empty() and insp_status in ["ok", "user_modified"]:
+			status = "Generated script: %s" % str(inspection["file_name"])
+		elif not status.is_empty() and not str(inspection["file_name"]).is_empty():
+			status = "%s (%s)" % [status, str(inspection["file_name"])]
 		_generated_status_label.text = status
 		_generated_status_label.visible = not status.is_empty()
+
+
+static func inspect_generated_script(
+	block_code_node, block_script, scene_path: String = ""
+) -> Dictionary:
+	var result := {
+		"ok": false,
+		"status": "none",
+		"path": "",
+		"file_name": "",
+		"expected_source_id": "",
+		"actual_source_id": "",
+		"user_modified": false,
+		"can_open": false,
+		"can_show_in_filesystem": false,
+		"message": "No generated script has been created yet.",
+	}
+	if block_script == null:
+		return result
+	var path := str(block_script.get("generated_script_path")).strip_edges()
+	if path.is_empty():
+		return result
+	result["path"] = path
+	result["file_name"] = path.get_file()
+	if not FileAccess.file_exists(path):
+		result["status"] = "missing"
+		result["message"] = "Generated script is missing: %s" % path
+		return result
+	var info: Dictionary = GeneratedScriptStore.read(path)
+	if (
+		not bool(info.get("is_generated", false))
+		or not bool(info.get("valid_header", false))
+		or not bool(info.get("supported", false))
+	):
+		result["status"] = "invalid"
+		result["message"] = "Generated script is invalid or unsupported: %s" % path
+		return result
+	var actual_source_id := str(info.get("source_id", ""))
+	result["actual_source_id"] = actual_source_id
+	var expected_source_id := ""
+	if block_code_node != null and block_code_node.get_parent() != null:
+		var plan: Dictionary = ScriptInheritancePlanner.plan_for_node(
+			block_code_node.get_parent(), block_script, scene_path
+		)
+		expected_source_id = str(plan.get("source_id", ""))
+	result["expected_source_id"] = expected_source_id
+	if not expected_source_id.is_empty() and actual_source_id != expected_source_id:
+		result["status"] = "source_id_mismatch"
+		result["message"] = (
+			"Generated script source ID '%s' does not match expected '%s' for '%s'. "
+			+ "Refusing to open or select as this BlockCode's generated script."
+		) % [actual_source_id, expected_source_id, path]
+		return result
+	var is_modified := bool(info.get("user_modified", false))
+	result["ok"] = true
+	result["user_modified"] = is_modified
+	result["can_open"] = true
+	result["can_show_in_filesystem"] = true
+	if is_modified:
+		result["status"] = "user_modified"
+		result["message"] = "Generated script was edited by hand. Sync from GDScript to apply."
+	else:
+		result["status"] = "ok"
+		result["message"] = path
+	return result
 
 
 func _on_open_user_script_button_pressed() -> void:
@@ -395,12 +481,35 @@ func _on_open_user_script_button_pressed() -> void:
 
 
 func _on_open_generated_script_button_pressed() -> void:
-	var script = _context.block_script
-	if script == null:
+	var scene_node = EditorInterface.get_edited_scene_root()
+	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
+	var inspection := inspect_generated_script(
+		_context.block_code_node, _context.block_script, scene_path
+	)
+	if not bool(inspection["can_open"]):
+		_show_attach_message("Open Generated Script", str(inspection["message"]))
 		return
-	var path := str(script.generated_script_path)
-	if not path.is_empty() and FileAccess.file_exists(path):
-		EditorInterface.edit_resource(load(path))
+	var path := str(inspection["path"])
+	var resource = load(path)
+	if resource == null:
+		_show_attach_message("Open Generated Script", "Could not load generated script: %s" % path)
+		return
+	if resource is Script and EditorInterface.has_method("edit_script"):
+		EditorInterface.edit_script(resource)
+	else:
+		EditorInterface.edit_resource(resource)
+
+
+func _on_show_in_filesystem_button_pressed() -> void:
+	var scene_node = EditorInterface.get_edited_scene_root()
+	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
+	var inspection := inspect_generated_script(
+		_context.block_code_node, _context.block_script, scene_path
+	)
+	if not bool(inspection["can_show_in_filesystem"]):
+		_show_attach_message("Show in FileSystem", str(inspection["message"]))
+		return
+	EditorInterface.select_file(str(inspection["path"]))
 
 
 func _is_sync_entry_available() -> bool:
@@ -411,7 +520,12 @@ func _is_sync_entry_available() -> bool:
 
 func _update_adoption_button_state() -> void:
 	if _review_adoption_button != null:
+		_review_adoption_button.visible = is_experimental_enabled()
 		_review_adoption_button.disabled = not _is_adoption_entry_available()
+
+
+static func is_experimental_enabled() -> bool:
+	return bool(ProjectSettings.get_setting(EXPERIMENTAL_SETTING, false))
 
 
 func _is_adoption_entry_available() -> bool:
@@ -634,9 +748,14 @@ static func attach_preflight(edited_node: Node, scene_root: Node) -> Dictionary:
 		var source := str(script.get_source_code())
 		if FileAccess.file_exists(script_path):
 			source = FileAccess.get_file_as_string(script_path)
-		var probe := GDScript.new()
-		probe.set_source_code(source)
-		if probe.reload() != OK:
+		# Check the attached script itself. A separate copy of a script that has a
+		# class_name fails with "hides a global script class".
+		var gdscript := script as GDScript
+		var previous := gdscript.source_code
+		gdscript.source_code = source
+		var parse_error := gdscript.reload(true)
+		if parse_error != OK:
+			gdscript.source_code = previous
 			return {
 				"ok": false,
 				"code": "script_syntax_error",
@@ -709,7 +828,7 @@ func _on_block_canvas_add_block_code():
 		return
 	var preflight := attach_preflight(edited_node, scene_root)
 	if not bool(preflight.get("ok", false)):
-		_show_attach_message("Add FlowBlocks", str(preflight.get("message", "")))
+		_show_attach_message("Add Block Code", str(preflight.get("message", "")))
 		return
 
 	var block_code = BlockCode.new()
@@ -728,7 +847,7 @@ func _on_block_canvas_add_block_code():
 	undo_redo.commit_action()
 	var info := attach_info_message(edited_node, scene_root.scene_file_path)
 	if not info.is_empty():
-		_show_attach_message("Add FlowBlocks", info)
+		_show_attach_message("Add Block Code", info)
 
 
 func _select_node(node: Node):

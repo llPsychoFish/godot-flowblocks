@@ -126,6 +126,15 @@ static func prepare_sync(
 		return source_result_copy
 
 	var saved_source := str(source_result.get("source", ""))
+	var saved_header := Identity.parse_header(saved_source)
+	var saved_version := int(saved_header.get("version", 0))
+	if saved_version != 2:
+		return _error_result(
+			"unsupported_format_version",
+			format_version_message(saved_version),
+			[],
+			{"plan": plan, "source_path": generated_path}
+		)
 	var ast_list = block_script.generate_ast_list()
 	var context = Applier.build_generation_context(target, block_script, plan, ast_list)
 	var comparison: Dictionary = ScriptSyncCompare.compare_with_workspace(
@@ -203,6 +212,24 @@ static func classify_status(comparison: Dictionary) -> String:
 	):
 		return STATUS_ALREADY_ALIGNED
 	return STATUS_NO_CHANGES
+
+
+## Returns a plain message for a generated file with a version that Sync does
+## not support. Version 1 lists the exact steps to regenerate the file as v2.
+static func format_version_message(version: int) -> String:
+	if version == 1:
+		return (
+			"This generated script is format version 1. Sync from GDScript needs format version 2.\n"
+			+ "To regenerate it as format version 2:\n"
+			+ "1. Back up the generated file. FlowBlocks also keeps a backup before it replaces the file.\n"
+			+ "2. Edit or move one block and save the scene. FlowBlocks rewrites the generated file as format version 2.\n"
+			+ "3. If the first line still says '# @flowblocks-generated v1' after saving, the file extends an adopted base from the experimental adoption flow. Copy the logic you need, remove the BlockCode node and both generated files, then add FlowBlocks again so a format version 2 file is created.\n"
+			+ "4. Click Sync from GDScript."
+		)
+	return (
+		"Sync from GDScript needs format version 2, but this generated script is format version %d."
+		% version
+	)
 
 
 static func _read_saved_source(
@@ -337,10 +364,11 @@ static func apply_sync(
 		)
 	var source := str(prepare.get("source", ""))
 	var parsed := Identity.parse_header(source)
-	if int(parsed.get("version", 0)) != 2:
+	var format_version := int(parsed.get("version", 0))
+	if format_version != 2:
 		return _apply_error(
 			"unsupported_format_version",
-			"Sync from GDScript applies only to format version 2 generated scripts.",
+			format_version_message(format_version),
 			[],
 			{"prepare": prepare}
 		)

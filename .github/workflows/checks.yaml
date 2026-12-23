@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - dev
 
 # Cancel any ongoing previous run if a PR is updated
 concurrency:
@@ -32,9 +33,10 @@ jobs:
     name: Tests
     strategy:
       matrix:
+        # The documented primary baseline is Godot 4.4 Stable on Linux.
+        # Godot 4.6 Stable on Windows is a secondary target that is not
+        # verified yet and cannot be covered by this Ubuntu workflow.
         godot-version:
-          - 4.3.0
-          - 4.4.0-dev7
           - 4.4.0
     runs-on: ubuntu-latest
     steps:

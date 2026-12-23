@@ -79,7 +79,7 @@ Full suite after M1 core: Scripts 36, Tests 443, Passing 443, Asserts 9436.
 
 Status: done (items 1-6); editor GUI interactions remain NEEDS-MANUAL.
 
-### UI path trace (Add FlowBlocks -> first edit -> commit -> reload)
+### UI path trace (Add Block Code -> first edit -> commit -> reload)
 
 Path: `block_canvas._on_add_block_code_button_pressed` -> `main_panel._on_block_canvas_add_block_code`
 -> adds `BlockCode` child (v2 default block script) -> `switch_block_code_node`
