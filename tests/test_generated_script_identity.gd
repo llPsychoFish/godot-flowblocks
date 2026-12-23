@@ -312,7 +312,7 @@ func test_generated_path_is_deterministic() -> void:
 	assert_eq(
 		first["path"],
 		(
-			"res://generated/flowblocks/levels/level_1/Player__Hitbox_%s_blocks.gd"
+			"res://generated/flowblocks/levels/level_1/level_1_Player__Hitbox_%s_blocks.gd"
 			% hitbox_source_id.sha256_text().substr(0, 12)
 		)
 	)
@@ -324,7 +324,7 @@ func test_generated_path_is_deterministic() -> void:
 	assert_eq(
 		root_result["path"],
 		(
-			"res://generated/flowblocks/levels/level_1/root_%s_blocks.gd"
+			"res://generated/flowblocks/levels/level_1/level_1_root_%s_blocks.gd"
 			% root_source_id.sha256_text().substr(0, 12)
 		)
 	)
@@ -334,7 +334,7 @@ func test_generated_path_is_deterministic() -> void:
 	assert_eq(
 		top_level["path"],
 		(
-			"res://generated/flowblocks/player/Player_%s_blocks.gd"
+			"res://generated/flowblocks/player/player_Player_%s_blocks.gd"
 			% top_level_source_id.sha256_text().substr(0, 12)
 		)
 	)
