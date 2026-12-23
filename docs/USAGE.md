@@ -34,6 +34,47 @@ You can also communicate with multiple nodes at the same time:
 
 From above, you can see that if you wish to switch context to another node, you first need to define a function in that other node, and then call it. Once execution jumps into that function, blocks will now act against that other node, and you'll have access to type-specific blocks belonging to that other node. You'll need to do this kind of thing if you want to e.g. trigger the removal of another node, or trigger an animation to start playing. This is both strong in conveying the concepts of objects and encapsulation, while also a bit tedious - we may revisit in the future!
 
+## Using a handwritten script with FlowBlocks
+
+You can keep writing normal GDScript on a node and use FlowBlocks on the same
+node. Your script stays untouched. FlowBlocks writes its generated script under
+`res://generated/flowblocks/` and makes it extend your script (or, when you
+switch manually, makes your script extend the generated script).
+
+- **Signals you declare** in your handwritten script appear in the block picker
+  under `Communication | Methods` as `when <signal> is emitted`. Attach blocks
+  below it. The generated handler uses the signal arguments and connects in
+  `_flowblocks_connect_signals()` before the ready blocks run.
+- **Methods you define with blocks** (`define method <name>`) are generated as
+  normal methods on the node. Your handwritten code can call them with
+  `has_method("<name>")` and `call("<name>", ...)`.
+- **Your hooks** `_ready_blocks`, `_process_blocks`, `_physics_process_blocks`,
+  and `_flowblocks_on_<signal>` are called through `has_method()`/`call()`.
+  Define one in your handwritten script and FlowBlocks calls it without
+  `super()`; you can add or remove it later.
+
+Example handwritten script:
+
+```gdscript
+extends CharacterBody2D
+
+signal jumped
+
+var log: Array[String] = []
+
+func _ready() -> void:
+    log.append("PLAYER ready")
+
+func _physics_process(delta: float) -> void:
+    if has_method("visual_action"):
+        call("visual_action")
+```
+
+In FlowBlocks, add `when jumped is emitted` blocks and a `define method
+visual_action` entry block. The generated script extends this file, connects
+`jumped` to `_jumped_blocks`, and exposes `visual_action()` so `call()` finds
+it. Your `_ready()` and `_physics_process()` keep running as written.
+
 ## High Level Blocks
 
 We have some high level blocks for simplifying common game elements.

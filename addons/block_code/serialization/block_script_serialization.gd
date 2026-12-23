@@ -252,6 +252,7 @@ func _get_resource_block_definition(block_name: String, file_path: String) -> Bl
 func _update_block_definitions():
 	_available_blocks.clear()
 	_available_blocks.append_array(_get_inherited_block_definitions())
+	_available_blocks.append_array(_get_script_signal_block_definitions())
 	_available_blocks.append_array(_get_variable_block_definitions())
 
 	var custom_categories: Array[BlockCategory] = _get_custom_categories()
@@ -296,6 +297,41 @@ func load_object_script() -> Object:
 
 func _get_inherited_block_definitions() -> Array[BlockDefinition]:
 	return BlocksCatalog.get_inherited_blocks(script_inherits)
+
+
+func _get_script_signal_block_definitions() -> Array[BlockDefinition]:
+	var result: Array[BlockDefinition] = []
+	if block_code_node == null:
+		return result
+	var parent := block_code_node.get_parent()
+	if parent == null:
+		return result
+	var seen := {}
+	for existing in _available_blocks:
+		if existing != null and existing.type == Types.BlockType.ENTRY and not str(existing.signal_name).is_empty():
+			seen[str(existing.signal_name)] = true
+	var script = parent.get_script()
+	while script != null:
+		if script.has_method("get_script_signal_list"):
+			for metadata in script.get_script_signal_list():
+				var signal_name := str(metadata.get("name", ""))
+				if signal_name.is_empty() or seen.has(signal_name):
+					continue
+				seen[signal_name] = true
+				var definition := BlockDefinition.new()
+				definition.name = StringName("script_signal_%s" % signal_name)
+				definition.description = "Attached blocks run when this node emits the user script signal '%s'." % signal_name
+				definition.category = "Communication | Methods"
+				definition.type = Types.BlockType.ENTRY
+				definition.display_template = "when %s is emitted" % signal_name
+				definition.code_template = "func _%s_blocks():" % signal_name
+				definition.signal_name = signal_name
+				result.append(definition)
+		if script.has_method("get_base_script"):
+			script = script.get_base_script()
+		else:
+			script = null
+	return result
 
 
 func _get_variable_block_definitions() -> Array[BlockDefinition]:
