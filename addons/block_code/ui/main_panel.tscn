@@ -72,6 +72,7 @@ text = "Sync from GDScript"
 
 [node name="ReviewAdoptionButton" type="Button" parent="MarginContainer/HBoxContainer/ScriptVBox/HBoxContainer"]
 unique_name_in_owner = true
+visible = false
 layout_mode = 2
 size_flags_horizontal = 0
 text = "Review Script Adoption"

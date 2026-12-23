@@ -39,7 +39,13 @@ func _init():
 	TxUtils.set_block_translation_domain(self)
 
 
+const EXPERIMENTAL_SETTING := "flowblocks/experimental"
+
+
 func _enter_tree():
+	if not ProjectSettings.has_setting(EXPERIMENTAL_SETTING):
+		ProjectSettings.set_setting(EXPERIMENTAL_SETTING, false)
+		ProjectSettings.set_initial_value(EXPERIMENTAL_SETTING, false)
 	Types.init_cast_graph()
 
 	editor_inspector = EditorInterface.get_inspector()

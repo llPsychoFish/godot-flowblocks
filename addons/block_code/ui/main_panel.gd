@@ -41,6 +41,7 @@ const ScriptAdoptionDialog = preload("res://addons/block_code/ui/script_adoption
 @onready var _icon_expand := EditorInterface.get_editor_theme().get_icon("Forward", "EditorIcons")
 
 const Constants = preload("res://addons/block_code/ui/constants.gd")
+const EXPERIMENTAL_SETTING := "flowblocks/experimental"
 
 var _block_code_nodes: Array
 var _collapsed: bool = false
@@ -411,7 +412,12 @@ func _is_sync_entry_available() -> bool:
 
 func _update_adoption_button_state() -> void:
 	if _review_adoption_button != null:
+		_review_adoption_button.visible = is_experimental_enabled()
 		_review_adoption_button.disabled = not _is_adoption_entry_available()
+
+
+static func is_experimental_enabled() -> bool:
+	return bool(ProjectSettings.get_setting(EXPERIMENTAL_SETTING, false))
 
 
 func _is_adoption_entry_available() -> bool:
