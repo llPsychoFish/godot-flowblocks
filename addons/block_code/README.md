@@ -256,6 +256,10 @@ For detailed usage instructions, see
 The editor translation support requires Godot 4.4 or newer. Issues on other
 versions are welcome, but support is not claimed until they are tested.
 
+CI runs the GUT suite and prototypes on Godot 4.4 Stable on Linux only.
+Godot 4.6 Stable on Windows is a secondary target that is not covered by CI
+and still needs manual verification.
+
 ## Development status and roadmap
 
 FlowBlocks is in active early development. The format and APIs may change.
