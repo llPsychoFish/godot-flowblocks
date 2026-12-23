@@ -745,9 +745,14 @@ static func attach_preflight(edited_node: Node, scene_root: Node) -> Dictionary:
 		var source := str(script.get_source_code())
 		if FileAccess.file_exists(script_path):
 			source = FileAccess.get_file_as_string(script_path)
-		var probe := GDScript.new()
-		probe.set_source_code(source)
-		if probe.reload() != OK:
+		# Check the attached script itself. A separate copy of a script that has a
+		# class_name fails with "hides a global script class".
+		var gdscript := script as GDScript
+		var previous := gdscript.source_code
+		gdscript.source_code = source
+		var parse_error := gdscript.reload(true)
+		if parse_error != OK:
+			gdscript.source_code = previous
 			return {
 				"ok": false,
 				"code": "script_syntax_error",

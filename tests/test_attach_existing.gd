@@ -267,6 +267,24 @@ func test_preflight_refuses_script_with_syntax_error() -> void:
 	root.free()
 
 
+func test_preflight_accepts_registered_class_name_script() -> void:
+	var registered_path := "res://tests/data/registered_player_fixture.gd"
+	var registered_script = ResourceLoader.load(registered_path, "GDScript")
+	assert_not_null(registered_script)
+	assert_eq(str(registered_script.get_global_name()), "FlowBlocksTestRegisteredPlayer")
+	var root := Node.new()
+	root.name = "Root"
+	root.scene_file_path = SCENE_PATH
+	var target := Node2D.new()
+	target.name = "Player"
+	root.add_child(target)
+	target.set_script(registered_script)
+	var result: Dictionary = MainPanel.attach_preflight(target, root)
+	assert_true(result.get("ok", false), str(result))
+	assert_eq(result.get("code"), "ok")
+	root.free()
+
+
 func test_humanize_collision_message() -> void:
 	var message: String = MainPanel.humanize_save_error({
 		"category": "collision",
