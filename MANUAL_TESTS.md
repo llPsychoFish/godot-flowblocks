@@ -69,3 +69,19 @@ resolution, and adding/removing lifecycle events manually.
 | 20 | Drag in `When Starting`, add a simple action (e.g. `print("BLOCK")`), save, and run | Both handwritten and visual behaviour execute once each. | NEEDS-MANUAL |
 | 21 | Remove `When Starting`, save, close and reopen the scene, and run again (both standalone and instanced) | Handwritten player still works, generated script belongs to `res://scenes/player.tscn::.`, and no `source_id_mismatch` error appears. | NEEDS-MANUAL |
 | 22 | On a brand-new node with no script (blocks-first), add FlowBlocks | Workspace starts empty. Drag in `When Starting`, `When Process`, or `When Physics Process` manually; only the events you added are generated. | NEEDS-MANUAL |
+
+## Generated script naming and discoverability
+
+This scenario verifies the descriptive `<scene>_<node>_<hash>_blocks.gd`
+filename convention, **Open generated script**, and **Show in FileSystem**.
+
+| # | Do this | Expect | Result |
+|---|---|---|---|
+| 23 | Create a `Player` scene (`res://scenes/player.tscn`), attach handwritten `player.gd`, add FlowBlocks, and generate visual logic | Generated file is named `player_root_<hash>_blocks.gd` under `res://generated/flowblocks/scenes/player/`. | NEEDS-MANUAL |
+| 24 | Click **Open generated script** in the FlowBlocks panel | The generated script opens in Godot's built-in Script Editor (not an external editor). | NEEDS-MANUAL |
+| 25 | Click **Show in FileSystem** | Godot's FileSystem dock selects the generated file without creating or regenerating anything. | NEEDS-MANUAL |
+| 26 | Close the script tab, then click **Open generated script** again; click it a second time while already open | Reopens cleanly; clicking while already open focuses the existing tab instead of duplicating it. | NEEDS-MANUAL |
+| 27 | Manually edit a supported managed function in the generated file and save | Status label warns the file was edited by hand; **Sync from GDScript** detects it, and regeneration never overwrites `player.gd`. | NEEDS-MANUAL |
+| 28 | Test two different nodes with the same name in different subtrees of the same scene (e.g. `Group1/Hero` and `Group2/Hero`) | Both generate distinct filenames (`<scene>_Group1__Hero_<hash>_blocks.gd` vs `<scene>_Group2__Hero_<hash>_blocks.gd`). | NEEDS-MANUAL |
+| 29 | Test two different scenes with similarly named nodes (e.g. `level_a.tscn` `Hero` and `level_b.tscn` `Hero`) | Both generate distinct filenames prefixed with their scene name (`level_a_Hero_...` vs `level_b_Hero_...`). | NEEDS-MANUAL |
+| 30 | Delete or alter the source ID in a generated file header (or delete the file) and reopen the panel | **Open generated script** and **Show in FileSystem** disable and report the problem without regenerating or overwriting anything. | NEEDS-MANUAL |
