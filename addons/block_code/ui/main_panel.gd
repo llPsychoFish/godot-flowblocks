@@ -15,6 +15,7 @@ const ScriptInheritancePlanner = preload("res://addons/block_code/script_coexist
 const ScriptCoexistenceApplier = preload("res://addons/block_code/script_coexistence/script_coexistence_applier.gd")
 const ScriptCoexistenceMigration = preload("res://addons/block_code/script_coexistence/script_coexistence_migration.gd")
 const GeneratedScriptIdentity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
+const GeneratedScriptStore = preload("res://addons/block_code/script_coexistence/generated_script_store.gd")
 const ScriptSyncWorkflow = preload("res://addons/block_code/script_sync/script_sync_workflow.gd")
 const ScriptAdoptionPreflight = preload("res://addons/block_code/script_adoption/script_adoption_preflight.gd")
 const ScriptAdoptionDialog = preload("res://addons/block_code/ui/script_adoption_dialog.gd")
@@ -31,6 +32,9 @@ const ScriptAdoptionDialog = preload("res://addons/block_code/ui/script_adoption
 @onready var _editor_inspector: EditorInspector = EditorInterface.get_inspector()
 @onready var _picker_split: HSplitContainer = %PickerSplit
 @onready var _collapse_button: Button = %CollapseButton
+@onready var _generated_status_label: Label = %GeneratedStatusLabel
+@onready var _open_user_script_button: Button = %OpenUserScriptButton
+@onready var _open_generated_script_button: Button = %OpenGeneratedScriptButton
 
 @onready var _icon_delete := EditorInterface.get_editor_theme().get_icon("Remove", "EditorIcons")
 @onready var _icon_collapse := EditorInterface.get_editor_theme().get_icon("Back", "EditorIcons")
@@ -86,10 +90,78 @@ func _on_sync_from_gdscript_button_pressed():
 		return
 	var scene_node = EditorInterface.get_edited_scene_root()
 	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
-	var result: Dictionary = ScriptSyncWorkflow.prepare_sync(
+	var result: Dictionary = ScriptSyncWorkflow.apply_sync(
 		_context.block_code_node, scene_path
 	)
-	_show_sync_result(result)
+	if not bool(result.get("ok", false)):
+		_show_sync_result(result)
+		return
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "Sync from GDScript"
+	dialog.dialog_text = _sync_preview_message(result)
+	dialog.ok_button_text = "Apply"
+	dialog.cancel_button_text = "Cancel"
+	dialog.confirmed.connect(_confirm_sync_from_gdscript.bind(_context.block_code_node, scene_path))
+	dialog.canceled.connect(dialog.queue_free)
+	EditorInterface.popup_dialog_centered(dialog)
+
+
+func _confirm_sync_from_gdscript(block_code_node, scene_path: String):
+	var result: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code_node,
+		scene_path,
+		undo_redo,
+		{"require_confirmation": true, "confirmed": true}
+	)
+	if not bool(result.get("ok", false)):
+		_show_sync_result(result)
+		return
+	EditorInterface.mark_scene_as_unsaved()
+	_context.force_update()
+	if _block_canvas != null and _block_canvas.has_method("reload_ui_from_ast_list"):
+		_block_canvas._load_block_script(block_code_node.block_script)
+
+
+func _sync_preview_message(result: Dictionary) -> String:
+	var matched := int(result.get("matched_blocks", 0))
+	var raw_code := int(result.get("raw_code_blocks", 0))
+	var problems := int(result.get("unrecognized_members", []).size())
+	var lines: Array[String] = []
+	lines.append("%d blocks recognized, %d kept as raw code, %d problems" % [matched, raw_code, problems])
+	var status := str(result.get("status", ""))
+	if status == ScriptSyncWorkflow.STATUS_NO_CHANGES or status == ScriptSyncWorkflow.STATUS_ALREADY_ALIGNED:
+		lines.append("The blocks and the generated script already match.")
+	elif status == ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT:
+		lines.append("Your saved GDScript edits will replace the visual-owned blocks.")
+	return "\n".join(lines)
+
+
+static func generated_edit_indicator(block_script) -> String:
+	if block_script == null:
+		return ""
+	var path := str(block_script.get("generated_script_path"))
+	if path.is_empty():
+		return ""
+	var info: Dictionary = GeneratedScriptStore.read(path)
+	if not bool(info.get("exists", false)):
+		return ""
+	if bool(info.get("user_modified", false)):
+		return "Generated script was edited by hand. Sync from GDScript to apply."
+	return ""
+
+
+func _refresh_generated_status() -> void:
+	if _generated_status_label == null:
+		return
+	var block_script = _context.block_script
+	var indicator := generated_edit_indicator(block_script)
+	var status := attached_script_status(block_script, indicator)
+	_generated_status_label.text = status
+	_generated_status_label.visible = not status.is_empty()
+
+
+func _is_sync_entry_available_with_status() -> bool:
+	return _is_sync_entry_available()
 
 
 func _on_review_adoption_button_pressed():
@@ -115,7 +187,7 @@ func _show_adoption_report(preflight_result: Dictionary) -> AcceptDialog:
 func _show_sync_result(result: Dictionary) -> void:
 	var dialog := AcceptDialog.new()
 	dialog.title = "Sync from GDScript"
-	dialog.dialog_text = _sync_result_message(result)
+	dialog.dialog_text = _sync_result_message(result) if not bool(result.get("ok", false)) else _sync_preview_message(result)
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
 	EditorInterface.popup_dialog_centered(dialog)
@@ -175,10 +247,34 @@ func _on_delete_node_button_pressed():
 		return
 
 	var dialog = ConfirmationDialog.new()
-	var text_format: String = 'Delete block code ("{node}") for "{parent}"?'
-	dialog.dialog_text = text_format.format({"node": _context.block_code_node.name, "parent": _context.parent_node.name})
+	dialog.dialog_text = _build_delete_dialog_text(_context.block_code_node)
 	EditorInterface.popup_dialog_centered(dialog)
 	dialog.connect("confirmed", _on_delete_dialog_confirmed.bind(_context.block_code_node))
+
+
+func _build_delete_dialog_text(block_code_node: BlockCode) -> String:
+	var parent_node = block_code_node.get_parent()
+	var parent_name := str(parent_node.name) if parent_node != null else ""
+	var text_format: String = 'Delete block code ("{node}") for "{parent}"?'
+	var text := text_format.format({"node": block_code_node.name, "parent": parent_name})
+	if parent_node != null:
+		var parent_script = parent_node.get_script()
+		if (
+			parent_script != null
+			and not GeneratedScriptIdentity.is_generated_script(parent_script)
+		):
+			var generated_base = GeneratedScriptIdentity.top_generated_script(parent_script)
+			if generated_base != null:
+				var gen_path := str(generated_base.resource_path)
+				if gen_path.is_empty() and block_code_node.block_script != null:
+					gen_path = str(block_code_node.block_script.generated_script_path)
+				text += (
+					"\n\nWarning: \"%s\" has a handwritten script that extends the generated script"
+					+ " (\"%s\"). Deleting this BlockCode node will NOT detach your script or delete"
+					+ " the generated file, so the block code WILL KEEP RUNNING until you change"
+					+ " your script's extends line."
+				) % [parent_name, gen_path]
+	return text
 
 
 func _on_advanced_checkbox_toggled(is_advanced: bool):
@@ -187,18 +283,47 @@ func _on_advanced_checkbox_toggled(is_advanced: bool):
 
 
 func _on_delete_dialog_confirmed(block_code_node: BlockCode):
+	_delete_block_code_with_undo(block_code_node, undo_redo)
+
+
+func _delete_block_code_with_undo(block_code_node: BlockCode, target_undo_redo) -> void:
 	var parent_node = block_code_node.get_parent()
 
 	if not parent_node:
 		return
 
-	undo_redo.create_action("Delete %s's block code script" % parent_node.name, UndoRedo.MERGE_DISABLE, parent_node)
-	undo_redo.add_do_property(block_code_node, "owner", null)
-	undo_redo.add_do_method(parent_node, "remove_child", block_code_node)
-	undo_redo.add_undo_method(parent_node, "add_child", block_code_node)
-	undo_redo.add_undo_property(block_code_node, "owner", block_code_node.owner)
-	undo_redo.add_undo_reference(block_code_node)
-	undo_redo.commit_action()
+	var block_script = block_code_node.block_script
+	var previous_script = parent_node.get_script()
+
+	target_undo_redo.create_action("Delete %s's block code script" % parent_node.name, UndoRedo.MERGE_DISABLE, parent_node)
+	target_undo_redo.add_do_property(block_code_node, "owner", null)
+	target_undo_redo.add_do_method(parent_node, "remove_child", block_code_node)
+	target_undo_redo.add_undo_method(parent_node, "add_child", block_code_node)
+	target_undo_redo.add_undo_property(block_code_node, "owner", block_code_node.owner)
+	target_undo_redo.add_undo_reference(block_code_node)
+
+	# Only detach when the FlowBlocks-generated script itself is on top
+	# (VISUAL_ON_TOP or DIRECT). Leave USER_EXTENDS_GENERATED and unrelated
+	# handwritten scripts attached. Never delete the generated file here.
+	if previous_script != null and GeneratedScriptIdentity.is_generated_script(previous_script):
+		var restore_script = previous_script.get_base_script()
+		if restore_script == null and block_script != null:
+			var base_path := str(block_script.generated_base_script_path)
+			if not base_path.is_empty():
+				var loaded = ResourceLoader.load(base_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+				if loaded != null:
+					restore_script = loaded
+		var saved_properties: Dictionary = ScriptCoexistenceApplier._snapshot_script_properties(parent_node)
+		target_undo_redo.add_do_method(parent_node, "set_script", restore_script)
+		target_undo_redo.add_do_method(
+			ScriptCoexistenceApplier, "_restore_script_properties", parent_node, saved_properties
+		)
+		target_undo_redo.add_undo_method(parent_node, "set_script", previous_script)
+		target_undo_redo.add_undo_method(
+			ScriptCoexistenceApplier, "_restore_script_properties", parent_node, saved_properties
+		)
+
+	target_undo_redo.commit_action()
 
 
 func _try_migration():
@@ -228,6 +353,8 @@ func _on_context_changed():
 	_delete_node_button.disabled = _context.block_code_node == null
 	_update_sync_button_state()
 	_update_adoption_button_state()
+	_refresh_generated_status()
+	_update_attached_script_ui()
 	if _context.block_code_node != null:
 		_try_migration()
 
@@ -235,6 +362,45 @@ func _on_context_changed():
 func _update_sync_button_state() -> void:
 	if _sync_from_gdscript_button != null:
 		_sync_from_gdscript_button.disabled = not _is_sync_entry_available()
+		var indicator := generated_edit_indicator(_context.block_script)
+		_sync_from_gdscript_button.tooltip_text = indicator
+
+
+func _update_attached_script_ui() -> void:
+	var block_script = _context.block_script
+	var base_path := ""
+	if block_script != null:
+		base_path = str(block_script.generated_base_script_path)
+	if _open_user_script_button != null:
+		_open_user_script_button.visible = not base_path.is_empty()
+		_open_user_script_button.disabled = base_path.is_empty()
+	if _open_generated_script_button != null:
+		var generated_path := str(block_script.generated_script_path) if block_script != null else ""
+		_open_generated_script_button.visible = not generated_path.is_empty()
+		_open_generated_script_button.disabled = generated_path.is_empty()
+	if _generated_status_label != null:
+		var indicator := generated_edit_indicator(block_script)
+		var status := attached_script_status(block_script, indicator)
+		_generated_status_label.text = status
+		_generated_status_label.visible = not status.is_empty()
+
+
+func _on_open_user_script_button_pressed() -> void:
+	var script = _context.block_script
+	if script == null:
+		return
+	var path := str(script.generated_base_script_path)
+	if not path.is_empty():
+		EditorInterface.edit_resource(load(path))
+
+
+func _on_open_generated_script_button_pressed() -> void:
+	var script = _context.block_script
+	if script == null:
+		return
+	var path := str(script.generated_script_path)
+	if not path.is_empty() and FileAccess.file_exists(path):
+		EditorInterface.edit_resource(load(path))
 
 
 func _is_sync_entry_available() -> bool:
@@ -322,10 +488,9 @@ func _confirm_replace_generated_script(
 func _show_save_errors(result: Dictionary) -> void:
 	var messages: Array[String] = []
 	for error in result.get("errors", []):
-		if error is Dictionary:
-			messages.append(str(error.get("message", "")))
-		else:
-			messages.append(str(error))
+		var message := humanize_save_error(error)
+		if not message.is_empty():
+			messages.append(message)
 	if messages.is_empty():
 		messages.append(str(result.get("error_text", "Could not save block script.")))
 	var dialog = AcceptDialog.new()
@@ -446,11 +611,105 @@ func _on_collapse_button_pressed():
 	toggle_collapse()
 
 
+static func attach_preflight(edited_node: Node, scene_root: Node) -> Dictionary:
+	if edited_node == null or scene_root == null:
+		return {"ok": false, "code": "missing_node", "message": "Select a node in a saved scene first."}
+	if str(scene_root.scene_file_path).is_empty():
+		return {
+			"ok": false,
+			"code": "unsaved_scene",
+			"message": "Save the scene before adding FlowBlocks so generated files can be written next to it.",
+		}
+	var script = edited_node.get_script()
+	if script == null:
+		return {"ok": true, "code": "ok", "message": ""}
+	var script_path := str(script.resource_path)
+	if script_path.is_empty():
+		return {
+			"ok": false,
+			"code": "builtin_script",
+			"message": "This node uses a built-in script. Save the script to a .gd file first, then add FlowBlocks.",
+		}
+	if script is GDScript:
+		var source := str(script.get_source_code())
+		if FileAccess.file_exists(script_path):
+			source = FileAccess.get_file_as_string(script_path)
+		var probe := GDScript.new()
+		probe.set_source_code(source)
+		if probe.reload() != OK:
+			return {
+				"ok": false,
+				"code": "script_syntax_error",
+				"message": "Your script %s has a syntax error. Fix the error before adding FlowBlocks." % script_path,
+			}
+	return {"ok": true, "code": "ok", "message": ""}
+
+
+static func attach_info_message(edited_node: Node, scene_path: String) -> String:
+	if edited_node == null:
+		return ""
+	var script = edited_node.get_script()
+	if script == null:
+		return ""
+	var script_path := str(script.resource_path)
+	if script_path.is_empty():
+		return ""
+	var plan: Dictionary = ScriptInheritancePlanner.plan_for_node(edited_node, null, scene_path)
+	var generated_path := str(plan.get("generated_script_path", ""))
+	if generated_path.is_empty():
+		generated_path = GeneratedScriptIdentity.GENERATED_ROOT
+	return "Your script %s stays untouched. FlowBlocks will create %s which extends it." % [
+		script_path, generated_path
+	]
+
+
+static func attached_script_status(block_script, indicator: String = "") -> String:
+	if not indicator.is_empty():
+		return indicator
+	if block_script == null:
+		return ""
+	var base_path := str(block_script.get("generated_base_script_path"))
+	if base_path.is_empty():
+		return ""
+	return "Attached to %s" % base_path
+
+
+static func humanize_save_error(error) -> String:
+	if not (error is Dictionary):
+		return str(error)
+	var code := str(error.get("code", ""))
+	var symbol := str(error.get("symbol", ""))
+	if code in [
+		"variable_collision",
+		"method_collision",
+		"hook_collision",
+		"lifecycle_collision",
+		"helper_collision",
+	] and not symbol.is_empty():
+		return "Your script already defines '%s'. Rename the block variable or method." % symbol
+	return str(error.get("message", ""))
+
+
+func _show_attach_message(title: String, text: String) -> void:
+	if text.is_empty():
+		return
+	var dialog := AcceptDialog.new()
+	dialog.title = title
+	dialog.dialog_text = text
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	EditorInterface.popup_dialog_centered(dialog)
+
+
 func _on_block_canvas_add_block_code():
 	var edited_node: Node = EditorInterface.get_inspector().get_edited_object() as Node
 	var scene_root: Node = EditorInterface.get_edited_scene_root()
 
 	if edited_node == null or scene_root == null:
+		return
+	var preflight := attach_preflight(edited_node, scene_root)
+	if not bool(preflight.get("ok", false)):
+		_show_attach_message("Add FlowBlocks", str(preflight.get("message", "")))
 		return
 
 	var block_code = BlockCode.new()
@@ -467,6 +726,9 @@ func _on_block_canvas_add_block_code():
 	undo_redo.add_undo_property(block_code, "owner", null)
 
 	undo_redo.commit_action()
+	var info := attach_info_message(edited_node, scene_root.scene_file_path)
+	if not info.is_empty():
+		_show_attach_message("Add FlowBlocks", info)
 
 
 func _select_node(node: Node):

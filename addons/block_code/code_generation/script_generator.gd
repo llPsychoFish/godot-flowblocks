@@ -68,10 +68,14 @@ static func generate_script(ast_list: ASTList, block_script: BlockScriptSerializ
 
 
 static func generate_coexistence_script(
-	ast_list: ASTList, block_script: BlockScriptSerialization, context
+	ast_list: ASTList, block_script: BlockScriptSerialization, context, format_version: int = 0
 ) -> ScriptGenerationResult:
 	var result := ScriptGenerationResult.new()
 	result.extends_target = str(context.extends_target)
+	var selected_format := format_version
+	if selected_format == 0:
+		selected_format = 1 if result.extends_target.ends_with(Identity.ADOPTED_BASE_SUFFIX) else Identity.FORMAT_VERSION
+	result.format_version = selected_format
 	if result.extends_target.is_empty():
 		result.errors.append(
 			_error(
@@ -182,41 +186,69 @@ static func generate_coexistence_script(
 			"text": "var %s: %s" % [variable_name, type_string(variable.var_type)],
 		})
 
-	if has_ready or not signal_hooks.is_empty():
-		result.lifecycle_wrappers.append("_ready")
-		var ready_body := ""
-		if base_methods.has("_ready"):
-			ready_body += "\tsuper._ready()\n"
-		if not signal_hooks.is_empty():
-			ready_body += "\t_flowblocks_connect_signals()\n"
+	if result.format_version >= 2:
 		if has_ready:
-			ready_body += "\t_flowblocks_on_ready()\n"
-		sections.append({
-			"id": ScriptSectionLayout.wrapper_section_id("_ready"),
-			"text": _function_section("func _ready() -> void:", ready_body),
-		})
+			result.declared_methods.append("_ready_blocks")
+			var ready_body := _user_hook_dispatch("_flowblocks_on_ready", "")
+			ready_body = _append_children(ready_body, ready_children)
+			sections.append({
+				"id": ScriptSectionLayout.hook_section_id("_ready_blocks"),
+				"text": _function_section("func _ready_blocks() -> void:", ready_body),
+			})
+		if has_process:
+			result.declared_methods.append("_process_blocks")
+			var process_body := _user_hook_dispatch("_flowblocks_on_process", "delta")
+			process_body = _append_children(process_body, process_children)
+			sections.append({
+				"id": ScriptSectionLayout.hook_section_id("_process_blocks"),
+				"text": _function_section("func _process_blocks(delta) -> void:", process_body),
+			})
+		if has_physics:
+			result.declared_methods.append("_physics_process_blocks")
+			var physics_body := _user_hook_dispatch("_flowblocks_on_physics_process", "delta")
+			physics_body = _append_children(physics_body, physics_children)
+			sections.append({
+				"id": ScriptSectionLayout.hook_section_id("_physics_process_blocks"),
+				"text": _function_section(
+					"func _physics_process_blocks(delta) -> void:", physics_body
+				),
+			})
+	else:
+		if has_ready or not signal_hooks.is_empty():
+			result.lifecycle_wrappers.append("_ready")
+			var ready_body := ""
+			if base_methods.has("_ready"):
+				ready_body += "\t%s\n" % Identity.generated_super_call("_ready", "")
+			if not signal_hooks.is_empty():
+				ready_body += "\t_flowblocks_connect_signals()\n"
+			if has_ready:
+				ready_body += "\t_flowblocks_on_ready()\n"
+			sections.append({
+				"id": ScriptSectionLayout.wrapper_section_id("_ready"),
+				"text": _function_section("func _ready() -> void:", ready_body),
+			})
 
-	if has_process:
-		result.lifecycle_wrappers.append("_process")
-		var process_body := ""
-		if base_methods.has("_process"):
-			process_body += "\tsuper._process(delta)\n"
-		process_body += "\t_flowblocks_on_process(delta)\n"
-		sections.append({
-			"id": ScriptSectionLayout.wrapper_section_id("_process"),
-			"text": _function_section("func _process(delta) -> void:", process_body),
-		})
+		if has_process:
+			result.lifecycle_wrappers.append("_process")
+			var process_body := ""
+			if base_methods.has("_process"):
+				process_body += "\t%s\n" % Identity.generated_super_call("_process", "delta")
+			process_body += "\t_flowblocks_on_process(delta)\n"
+			sections.append({
+				"id": ScriptSectionLayout.wrapper_section_id("_process"),
+				"text": _function_section("func _process(delta) -> void:", process_body),
+			})
 
-	if has_physics:
-		result.lifecycle_wrappers.append("_physics_process")
-		var physics_body := ""
-		if base_methods.has("_physics_process"):
-			physics_body += "\tsuper._physics_process(delta)\n"
-		physics_body += "\t_flowblocks_on_physics_process(delta)\n"
-		sections.append({
-			"id": ScriptSectionLayout.wrapper_section_id("_physics_process"),
-			"text": _function_section("func _physics_process(delta) -> void:", physics_body),
-		})
+		if has_physics:
+			result.lifecycle_wrappers.append("_physics_process")
+			var physics_body := ""
+			if base_methods.has("_physics_process"):
+				physics_body += "\t%s\n" % Identity.generated_super_call("_physics_process", "delta")
+			physics_body += "\t_flowblocks_on_physics_process(delta)\n"
+			sections.append({
+				"id": ScriptSectionLayout.wrapper_section_id("_physics_process"),
+				"text": _function_section("func _physics_process(delta) -> void:", physics_body),
+			})
 
 	if not signal_hooks.is_empty():
 		result.declared_methods.append("_flowblocks_connect_signals")
@@ -224,7 +256,7 @@ static func generate_coexistence_script(
 		for signal_name in sorted_signals:
 			if not signal_hooks.has(signal_name):
 				continue
-			var hook_name := "_flowblocks_on_%s" % signal_name
+			var hook_name := "_%s_blocks" % signal_name
 			connect_body += "\tif has_signal(\"%s\") and not is_connected(\"%s\", %s):\n" % [
 				signal_name, signal_name, hook_name
 			]
@@ -234,61 +266,67 @@ static func generate_coexistence_script(
 			"text": _function_section("func _flowblocks_connect_signals() -> void:", connect_body),
 		})
 
-	if has_ready:
-		result.declared_methods.append("_flowblocks_on_ready")
-		var ready_super := ""
-		if base_methods.has("_flowblocks_on_ready"):
-			ready_super = "super._flowblocks_on_ready()"
-		sections.append({
-			"id": ScriptSectionLayout.hook_section_id("_flowblocks_on_ready"),
-			"text": _function_section(
-				"func _flowblocks_on_ready() -> void:",
-				_hook_body(ready_children, ready_super)
-			),
-		})
+	if result.format_version == 1:
+		if has_ready:
+			result.declared_methods.append("_flowblocks_on_ready")
+			var ready_super := ""
+			if base_methods.has("_flowblocks_on_ready"):
+				ready_super = Identity.generated_super_call("_flowblocks_on_ready", "")
+			sections.append({
+				"id": ScriptSectionLayout.hook_section_id("_flowblocks_on_ready"),
+				"text": _function_section(
+					"func _flowblocks_on_ready() -> void:",
+					_hook_body(ready_children, ready_super)
+				),
+			})
 
-	if has_process:
-		result.declared_methods.append("_flowblocks_on_process")
-		var process_super := ""
-		if base_methods.has("_flowblocks_on_process"):
-			process_super = "super._flowblocks_on_process(delta)"
-		sections.append({
-			"id": ScriptSectionLayout.hook_section_id("_flowblocks_on_process"),
-			"text": _function_section(
-				"func _flowblocks_on_process(delta) -> void:",
-				_hook_body(process_children, process_super)
-			),
-		})
+		if has_process:
+			result.declared_methods.append("_flowblocks_on_process")
+			var process_super := ""
+			if base_methods.has("_flowblocks_on_process"):
+				process_super = Identity.generated_super_call("_flowblocks_on_process", "delta")
+			sections.append({
+				"id": ScriptSectionLayout.hook_section_id("_flowblocks_on_process"),
+				"text": _function_section(
+					"func _flowblocks_on_process(delta) -> void:",
+					_hook_body(process_children, process_super)
+				),
+			})
 
-	if has_physics:
-		result.declared_methods.append("_flowblocks_on_physics_process")
-		var physics_super := ""
-		if base_methods.has("_flowblocks_on_physics_process"):
-			physics_super = "super._flowblocks_on_physics_process(delta)"
-		sections.append({
-			"id": ScriptSectionLayout.hook_section_id("_flowblocks_on_physics_process"),
-			"text": _function_section(
-				"func _flowblocks_on_physics_process(delta) -> void:",
-				_hook_body(physics_children, physics_super)
-			),
-		})
+		if has_physics:
+			result.declared_methods.append("_flowblocks_on_physics_process")
+			var physics_super := ""
+			if base_methods.has("_flowblocks_on_physics_process"):
+				physics_super = Identity.generated_super_call("_flowblocks_on_physics_process", "delta")
+			sections.append({
+				"id": ScriptSectionLayout.hook_section_id("_flowblocks_on_physics_process"),
+				"text": _function_section(
+					"func _flowblocks_on_physics_process(delta) -> void:",
+					_hook_body(physics_children, physics_super)
+				),
+			})
 
 	for signal_name in sorted_signals:
 		if not signal_hooks.has(signal_name):
 			continue
 		var args: Array = signal_hooks[signal_name]
 		var args_declaration := _format_arguments_declaration(args)
-		var hook_name := "_flowblocks_on_%s" % signal_name
+		var hook_name := "_%s_blocks" % signal_name
+		var user_hook_name := "_flowblocks_on_%s" % signal_name
 		result.declared_methods.append(hook_name)
-		var super_call := ""
-		if base_methods.has(hook_name):
-			super_call = "super.%s(%s)" % [hook_name, _format_arguments_names(args)]
+		# Call the user's base hook through has_method()/call() so the engine
+		# handles signal arity and the generated method compiles whatever the
+		# base defines, even when the user adds the hook later.
+		var call_args := _format_arguments_names(args)
 		var header := "func %s(%s) -> void:" % [hook_name, args_declaration]
+		var hook_body := _user_hook_dispatch(user_hook_name, call_args)
+		for child in signal_children[signal_name]:
+			hook_body += child.get_code(1)
+		if hook_body.is_empty():
+			hook_body = "\tpass\n"
 		sections.append({
 			"id": ScriptSectionLayout.hook_section_id(hook_name),
-			"text": _function_section(
-				header, _hook_body(signal_children[signal_name], super_call)
-			),
+			"text": _function_section(header, hook_body),
 		})
 
 	for method_entry in custom_methods:
@@ -308,7 +346,7 @@ static func generate_coexistence_script(
 		body += "\n\n"
 	result.body = body
 	if not str(context.source_id).is_empty():
-		result.source = Identity.make_source(body, context.source_id)
+		result.source = Identity.make_source(body, context.source_id, result.format_version)
 	else:
 		result.source = body
 	return result
@@ -327,6 +365,21 @@ static func _function_section(header: String, body: String) -> String:
 	if trimmed_body.is_empty():
 		return header
 	return "%s\n%s" % [header, trimmed_body]
+
+
+static func _user_hook_dispatch(user_hook_name: String, call_args: String) -> String:
+	var call_line := "\t\tcall(\"%s\")\n" % user_hook_name
+	if not call_args.is_empty():
+		call_line = "\t\tcall(\"%s\", %s)\n" % [user_hook_name, call_args]
+	return "\tif has_method(\"%s\"):\n%s" % [user_hook_name, call_line]
+
+
+static func _append_children(body: String, children: Array) -> String:
+	for child in children:
+		body += child.get_code(1)
+	if body.is_empty():
+		body = "\tpass\n"
+	return body
 
 
 static func _hook_body(children: Array, super_call: String) -> String:

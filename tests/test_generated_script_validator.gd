@@ -184,7 +184,7 @@ func test_semantic_validation_rejects_invalid_extends_and_arity() -> void:
 	result.source = (
 		"extends Node\n\n"
 		+ "signal ping(value: int)\n\n"
-		+ "func _flowblocks_on_ping() -> void:\n"
+		+ "func _ping_blocks() -> void:\n"
 		+ "\tpass\n"
 	)
 	var wrong_arity: Dictionary = Validator.validate_result(result, signal_context)
@@ -200,7 +200,7 @@ func test_semantic_validation_rejects_invalid_extends_and_arity() -> void:
 	result.source = (
 		"extends Node\n\n"
 		+ "signal ping(value: int)\n\n"
-		+ "func _flowblocks_on_ping(value: int) -> void:\n"
+		+ "func _ping_blocks(value: int) -> void:\n"
 		+ "\tpass\n"
 	)
 	var matching_arity: Dictionary = Validator.validate_result(result, signal_context)

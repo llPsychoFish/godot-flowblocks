@@ -6,10 +6,15 @@ const Store = preload("res://addons/block_code/script_coexistence/generated_scri
 const Validator = preload("res://addons/block_code/script_coexistence/generated_script_validator.gd")
 const CollisionChecker = preload("res://addons/block_code/script_coexistence/member_collision_checker.gd")
 const Generator = preload("res://addons/block_code/code_generation/script_generator.gd")
+const BlocksCatalog = preload("res://addons/block_code/code_generation/blocks_catalog.gd")
 const GenerationContext = preload("res://addons/block_code/code_generation/script_generation_context.gd")
 const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserved_code_region.gd")
 const ManagedFunctionBaseline = preload("res://addons/block_code/script_coexistence/managed_function_baseline.gd")
+const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
+const ScriptSyncChangeDetector = preload("res://addons/block_code/script_sync/script_sync_change_detector.gd")
+
+static var _known_disk_sources: Dictionary = {}
 
 
 static func generate_for_block_code(
@@ -222,6 +227,9 @@ static func commit_editor(
 		str(result["metadata"]["body_hash"]),
 		str(result["metadata"]["base_script_path"])
 	)
+	block_script.managed_function_baselines = _baselines_for_generated_source(
+		source, block_script, ast_list
+	)
 	if ast_list != null and block_script.has_method("update_from_ast_list"):
 		block_script.update_from_ast_list(ast_list)
 	result["ok"] = true
@@ -334,6 +342,9 @@ static func commit_editor_with_undo(
 		"generated_base_script_path": str(result["metadata"]["base_script_path"]),
 		"block_serialization_trees": new_trees,
 		"preserved_regions": _snapshot_preserved_regions(block_script.get("preserved_regions")),
+		"managed_function_baselines": _baselines_for_generated_source(
+			source, block_script, ast_list
+		),
 		"version": 1,
 	}
 	var new_state := _make_transaction_state(
@@ -387,6 +398,8 @@ static func commit_editor_with_undo(
 	result["ok"] = true
 	result["applied"] = true
 	result["needs_confirmation"] = false
+	if not str(transaction_result.get("backup_path", "")).is_empty():
+		result["backup_path"] = str(transaction_result["backup_path"])
 	return result
 
 
@@ -424,7 +437,11 @@ static func apply_editor_transaction_state(
 		failure["rollback_error"] = restore_error
 		return failure
 	_restore_serialization(block_script, state.get("serialization", {}))
-	return {"ok": true, "error": ""}
+	var backup_path := ""
+	var file_write_result = file_result.get("write_result")
+	if file_write_result is Dictionary:
+		backup_path = str(file_write_result.get("backup_path", ""))
+	return {"ok": true, "error": "", "backup_path": backup_path}
 
 
 static func _preflight_undo_write(
@@ -826,15 +843,70 @@ static func apply_runtime(
 			)
 		source = inline_source
 	var expected_body_hash := _expected_body_hash(source)
+	var mode := int(plan.get("mode", Planner.Mode.LEGACY))
+	var synced_in_memory := false
+	var unsynced_source := source
+	var unsynced_body_hash := expected_body_hash
+	var warned_user_modified := false
 
-	if script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
+	# Option A1: keep super() calls in sync with the live handwritten base script
+	# chain (including external edits made before the editor noticed) by compiling
+	# an updated script in memory at runtime without modifying files on disk.
+	if mode == Planner.Mode.VISUAL_ON_TOP:
+		var base_script = _base_script_for_mode(target, mode)
+		if base_script != null:
+			_prepare_base_script_chain(base_script, result)
+			var live_base_methods: Array[String] = Planner.collect_base_method_names(base_script)
+			var synced_source := _sync_super_calls_in_generated_source(
+				source, live_base_methods, block_script
+			)
+			if not synced_source.is_empty() and synced_source != source:
+				var is_user_modified := bool(file_info.get("user_modified", false))
+				if is_user_modified:
+					warned_user_modified = true
+					var warning := (
+						"FlowBlocks generated script '%s' was manually edited and its super() calls "
+						+ "are out of date with the base script. It was left untouched; review and "
+						+ "regenerate it in the editor (confirmation and backup required)."
+					) % generated_path
+					result["warnings"].append(warning)
+					push_warning(warning)
+				else:
+					source = synced_source
+					expected_body_hash = _expected_body_hash(source)
+					synced_in_memory = true
+
+	if bool(file_info.get("user_modified", false)) and not warned_user_modified:
+		_add_runtime_warning(
+			result,
+			("FlowBlocks generated script '%s' was manually edited. Runtime apply does not "
+			+ "overwrite it. Save the blocks in the editor to review the changes before "
+			+ "regenerating it.") % generated_path
+		)
+
+	var validation: Dictionary = {}
+	if synced_in_memory:
+		validation = Validator.validate_source(source)
+		if not bool(validation.get("ok", false)):
+			_add_runtime_warning(
+				result,
+				("Could not compile the in-memory super() update for generated script '%s'. "
+				+ "FlowBlocks kept the previous generated script. Save the handwritten script to update it.") % generated_path
+			)
+			source = unsynced_source
+			expected_body_hash = unsynced_body_hash
+			synced_in_memory = false
+			validation = {}
+
+	if (not synced_in_memory) and script_matches_mode(target, plan, generated_path, source_id, expected_body_hash):
 		result["ok"] = true
 		result["skipped"] = true
 		result["applied"] = false
 		result["path"] = generated_path
 		return result
 
-	var validation: Dictionary = Validator.validate_source(source)
+	if validation.is_empty():
+		validation = Validator.validate_source(source)
 	result["validation"] = validation
 	if not bool(validation.get("ok", false)):
 		result["errors"] = validation.get("errors", [])
@@ -842,7 +914,6 @@ static func apply_runtime(
 		result["error_text"] = _first_error_message(result["errors"])
 		return result
 
-	var mode := int(plan.get("mode", Planner.Mode.LEGACY))
 	if mode == Planner.Mode.USER_EXTENDS_GENERATED:
 		var previous_script = target.get_script()
 		var previous_properties := _snapshot_script_properties(target)
@@ -874,7 +945,11 @@ static func apply_runtime(
 		result["path"] = generated_path
 		return result
 
-	var loaded_script = _load_script_for_apply(generated_path, source)
+	var loaded_script = (
+		_compile_in_memory_script(source)
+		if synced_in_memory
+		else _load_script_for_apply(generated_path, source)
+	)
 	if loaded_script == null:
 		return _fail(
 			result,
@@ -929,9 +1004,383 @@ static func script_matches_mode(
 	return false
 
 
+static func _baselines_for_generated_source(source: String, block_script, ast_list) -> Array:
+	var hooks: Array = []
+	var methods: Array = []
+	if block_script != null:
+		for baseline in block_script.get("managed_function_baselines"):
+			if baseline == null:
+				continue
+			var baseline_name := str(baseline.function_name)
+			if str(baseline.section_id).begins_with("hook:"):
+				if not hooks.has(baseline_name):
+					hooks.append(baseline_name)
+			else:
+				if not methods.has(baseline_name):
+					methods.append(baseline_name)
+	if ast_list != null:
+		var entry_asts: Array = ast_list.get_top_level_nodes_of_type(Types.BlockType.ENTRY)
+		for entry_ast in entry_asts:
+			if entry_ast == null or entry_ast.root == null or entry_ast.root.data == null:
+				continue
+			var block_name := str(entry_ast.root.data.name)
+			var signal_name := str(entry_ast.root.data.get("signal_name"))
+			if block_name == "ready":
+				if not hooks.has("_ready_blocks"):
+					hooks.append("_ready_blocks")
+			elif block_name == "process":
+				if not hooks.has("_process_blocks"):
+					hooks.append("_process_blocks")
+			elif block_name == "physics_process":
+				if not hooks.has("_physics_process_blocks"):
+					hooks.append("_physics_process_blocks")
+			elif not signal_name.is_empty():
+				var hook_name := "_%s_blocks" % signal_name
+				if not hooks.has(hook_name):
+					hooks.append(hook_name)
+			elif block_name == "define_method":
+				var raw_name := str(entry_ast.root.arguments.get("method_name", "")).strip_edges()
+				if raw_name.length() >= 2 and (
+					(raw_name.begins_with("\"") and raw_name.ends_with("\""))
+					or (raw_name.begins_with("'") and raw_name.ends_with("'"))
+				):
+					raw_name = raw_name.substr(1, raw_name.length() - 2)
+				if not raw_name.is_empty() and not methods.has(raw_name):
+					methods.append(raw_name)
+	return ScriptSyncChangeDetector.extract_baselines(source, methods, hooks)
+
+
 static func _expected_body_hash(source: String) -> String:
 	var parsed := Identity.parse_header(source)
 	return str(parsed.get("body_hash", ""))
+
+
+# Record a baseline only when the live source matches the file on disk. Never
+# guess a baseline for a script first seen with unsaved edits.
+static func _record_base_chain_disk_snapshots(base_script) -> void:
+	var current = base_script
+	var visited := {}
+	while current != null:
+		var instance_id: int = current.get_instance_id()
+		if visited.has(instance_id):
+			break
+		visited[instance_id] = true
+		if current is GDScript:
+			var path := str(current.resource_path).strip_edges()
+			if not path.is_empty() and FileAccess.file_exists(path):
+				var disk_source := FileAccess.get_file_as_string(path)
+				if disk_source == str(current.get_source_code()):
+					_known_disk_sources[path] = disk_source
+		if current.has_method("get_base_script"):
+			current = current.get_base_script()
+		else:
+			current = null
+
+
+static func _prepare_base_script_chain(base_script, result: Dictionary = {}) -> void:
+	var chain: Array = []
+	var current = base_script
+	var visited := {}
+	while current != null:
+		var instance_id: int = current.get_instance_id()
+		if visited.has(instance_id):
+			break
+		visited[instance_id] = true
+		chain.append(current)
+		if current.has_method("get_base_script"):
+			current = current.get_base_script()
+		else:
+			current = null
+	# Process deepest ancestor first so subclasses immediately observe updated methods.
+	chain.reverse()
+	for script in chain:
+		if not (script is GDScript):
+			continue
+		var path := str(script.resource_path).strip_edges()
+		if path.is_empty() or not FileAccess.file_exists(path):
+			continue
+		var disk_source := FileAccess.get_file_as_string(path)
+		var memory_source := str(script.get_source_code())
+		if disk_source == memory_source:
+			_known_disk_sources[path] = disk_source
+			continue
+		if not _known_disk_sources.has(path):
+			_add_runtime_warning(
+				result,
+				("Script '%s' differs from the file on disk. FlowBlocks kept the in-memory "
+				+ "version because it cannot tell whether the file or the script was edited.") % path
+			)
+			continue
+		var known_source := str(_known_disk_sources[path])
+		if disk_source == known_source:
+			# The file is unchanged. The in-memory source is an unsaved edit: keep it.
+			continue
+		if memory_source != known_source:
+			_add_runtime_warning(
+				result,
+				("Script '%s' changed both in memory and on disk. FlowBlocks kept the "
+				+ "in-memory version and did not reload the file.") % path
+			)
+			continue
+		if _reload_script_source(script, path, disk_source, memory_source, result):
+			_known_disk_sources[path] = disk_source
+
+
+static func _reload_script_source(
+	script, path: String, disk_source: String, previous_source: String, result: Dictionary
+) -> bool:
+	script.set_source_code(disk_source)
+	var reload_error: Error = script.reload(true)
+	if reload_error == OK:
+		return true
+	script.set_source_code(previous_source)
+	var restore_error: Error = script.reload(true)
+	if restore_error != OK:
+		_add_runtime_warning(
+			result,
+			("External edit to '%s' failed to compile, and restoring the previous "
+			+ "in-memory source also failed (%s).") % [path, error_string(restore_error)]
+		)
+		return false
+	_add_runtime_warning(
+		result,
+		("External edit to '%s' failed to compile and was ignored. FlowBlocks kept the "
+		+ "previous in-memory version.") % path
+	)
+	return false
+
+
+static func _add_runtime_warning(result: Dictionary, message: String) -> void:
+	if result != null:
+		var warnings = result.get("warnings")
+		if warnings is Array:
+			warnings.append(message)
+	push_warning(message)
+
+
+static func _raw_code_leading_dispatches_from_block_script(block_script) -> Dictionary:
+	var by_method := {}
+	if block_script == null:
+		return by_method
+	var trees = block_script.get("block_serialization_trees")
+	if not (trees is Array):
+		return by_method
+	for tree in trees:
+		if tree == null:
+			continue
+		var root = tree.get("root")
+		if root == null:
+			continue
+		_collect_raw_leading_dispatch_sequence(root, by_method)
+	return by_method
+
+
+static func _collect_raw_leading_dispatch_sequence(root, by_method: Dictionary) -> void:
+	var children = root.get("children")
+	if not (children is Array) or children.is_empty():
+		return
+	var first = children[0]
+	if first == null or not RawCode.is_raw_code_name(str(first.get("name"))):
+		return
+	var raw_lines: PackedStringArray = str(first.get("raw_code")).split("\n")
+	if raw_lines.is_empty():
+		return
+	var first_stripped := raw_lines[0].strip_edges()
+	var raw_method := _generated_super_method_name(first_stripped)
+	if raw_method.is_empty():
+		return
+	var method_name := _serialized_entry_hook_method(root)
+	if method_name.is_empty():
+		method_name = raw_method
+	var sequence: Array[String] = []
+	for raw_line in raw_lines:
+		var stripped := raw_line.strip_edges()
+		if _generated_super_method_name(stripped).is_empty():
+			break
+		sequence.append(stripped)
+	if sequence.is_empty():
+		return
+	if not by_method.has(method_name):
+		by_method[method_name] = []
+	by_method[method_name].append(sequence)
+
+
+static func _serialized_entry_hook_method(root) -> String:
+	var root_name := str(root.get("name"))
+	match root_name:
+		"ready":
+			return "_flowblocks_on_ready"
+		"process":
+			return "_flowblocks_on_process"
+		"physics_process":
+			return "_flowblocks_on_physics_process"
+	BlocksCatalog.setup()
+	if not BlocksCatalog.has_block(StringName(root_name)):
+		return ""
+	var definition = BlocksCatalog.get_block(StringName(root_name))
+	if definition == null:
+		return ""
+	var signal_name := str(definition.get("signal_name")).strip_edges()
+	if signal_name.is_empty():
+		return ""
+	return "_flowblocks_on_%s" % signal_name
+
+
+static func _generated_super_method_name(stripped_line: String) -> String:
+	if not stripped_line.ends_with(Identity.GENERATED_SUPER_MARKER):
+		return ""
+	var marker_length := Identity.GENERATED_SUPER_MARKER.length()
+	var call_text := stripped_line.substr(0, stripped_line.length() - marker_length).strip_edges()
+	if not call_text.begins_with("super."):
+		return ""
+	var open_paren := call_text.find("(")
+	if open_paren == -1:
+		return ""
+	return call_text.substr(6, open_paren - 6).strip_edges()
+
+
+static func _candidate_is_raw_owned(
+	raw_sequences, next_stripped: String, lines, next_index: int
+) -> bool:
+	if not (raw_sequences is Array):
+		return false
+	var matched_first := false
+	for sequence in raw_sequences:
+		if not (sequence is Array):
+			continue
+		if sequence.is_empty() or next_stripped != str(sequence[0]):
+			continue
+		matched_first = true
+		if _lines_follow_raw_leading(lines, next_index + 1, sequence):
+			return false
+	return matched_first
+
+
+static func _lines_follow_raw_leading(lines, start_index: int, raw_sequence: Array) -> bool:
+	for offset in raw_sequence.size():
+		var line_index := start_index + offset
+		if line_index >= lines.size():
+			return false
+		if str(lines[line_index]).strip_edges() != str(raw_sequence[offset]):
+			return false
+	return true
+
+
+static func _sync_super_calls_in_generated_source(
+	source: String, base_method_names: Array[String], block_script = null
+) -> String:
+	var parsed := Identity.parse_header(source)
+	if not bool(parsed.get("valid", false)):
+		return ""
+	var source_id := str(parsed.get("source_id", ""))
+	var body := str(parsed.get("body", ""))
+	var base_methods := {}
+	for method_name in base_method_names:
+		base_methods[str(method_name)] = true
+	var raw_leading_by_method := _raw_code_leading_dispatches_from_block_script(block_script)
+
+	var lines := body.split("\n")
+	var out_lines: Array[String] = []
+	var changed := false
+	var i := 0
+	while i < lines.size():
+		var line := lines[i]
+		out_lines.append(line)
+		var managed := _parse_managed_super_target(line)
+		if managed.is_empty():
+			i += 1
+			continue
+		var method_name := str(managed["method"])
+		var expected_super := "\t" + Identity.generated_super_call(
+			method_name, str(managed["args"])
+		)
+		var should_have := base_methods.has(method_name)
+		var raw_leading = raw_leading_by_method.get(method_name, [])
+		var next_index := i + 1
+		if next_index < lines.size():
+			var next_line := lines[next_index]
+			var next_stripped := next_line.strip_edges()
+			var is_generated_super := (
+				_is_generated_super_for(next_stripped, method_name)
+				and not _candidate_is_raw_owned(
+					raw_leading, next_stripped, lines, next_index
+				)
+			)
+			if is_generated_super:
+				if should_have:
+					if next_line != expected_super:
+						out_lines.append(expected_super)
+						changed = true
+					else:
+						out_lines.append(next_line)
+				else:
+					changed = true
+				i += 2
+				continue
+			if should_have:
+				out_lines.append(expected_super)
+				changed = true
+		elif should_have:
+			out_lines.append(expected_super)
+			changed = true
+		i += 1
+
+	if not changed:
+		return source
+	var new_body := "\n".join(out_lines)
+	return Identity.make_source(new_body, source_id, int(parsed.get("version", Identity.FORMAT_VERSION)))
+
+
+static func _is_generated_super_for(stripped_line: String, method_name: String) -> bool:
+	if not stripped_line.ends_with(Identity.GENERATED_SUPER_MARKER):
+		return false
+	var marker_length := Identity.GENERATED_SUPER_MARKER.length()
+	var call_text := stripped_line.substr(0, stripped_line.length() - marker_length).strip_edges()
+	return call_text.begins_with("super.%s(" % method_name)
+
+
+static func _parse_managed_super_target(line: String) -> Dictionary:
+	if not line.begins_with("func "):
+		return {}
+	var open_paren := line.find("(")
+	var close_paren := line.rfind(")")
+	if open_paren == -1 or close_paren <= open_paren:
+		return {}
+	var method_name := line.substr(5, open_paren - 5).strip_edges()
+	var is_lifecycle := (
+		method_name == "_ready"
+		or method_name == "_process"
+		or method_name == "_physics_process"
+	)
+	var is_flowblocks_hook := method_name.begins_with("_flowblocks_on_")
+	if not is_lifecycle and not is_flowblocks_hook:
+		return {}
+	var raw_args := line.substr(open_paren + 1, close_paren - open_paren - 1).strip_edges()
+	var arg_names: Array[String] = []
+	if not raw_args.is_empty():
+		for part in raw_args.split(","):
+			var arg := part.strip_edges()
+			var eq_idx := arg.find("=")
+			if eq_idx != -1:
+				arg = arg.substr(0, eq_idx).strip_edges()
+			var colon_idx := arg.find(":")
+			if colon_idx != -1:
+				arg = arg.substr(0, colon_idx).strip_edges()
+			if not arg.is_empty():
+				arg_names.append(arg)
+	return {
+		"method": method_name,
+		"args": ", ".join(arg_names),
+	}
+
+
+static func _compile_in_memory_script(source: String):
+	var dynamic_script := GDScript.new()
+	dynamic_script.set_source_code(source)
+	var reload_error := dynamic_script.reload()
+	if reload_error != OK:
+		return null
+	return dynamic_script
 
 
 static func _generated_script_matches(
@@ -959,6 +1408,7 @@ static func build_generation_context(
 ) -> GenerationContext:
 	var mode := int(plan.get("mode", Planner.Mode.DIRECT))
 	var base_script = _base_script_for_mode(target, mode)
+	_record_base_chain_disk_snapshots(base_script)
 	var base_method_names: Array[String] = Planner.collect_base_method_names(base_script)
 	var signal_signatures := {}
 	for signal_name in _requested_signals(ast_list):

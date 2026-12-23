@@ -259,7 +259,7 @@ func test_migration_refuses_unsupported_generated_marker() -> void:
 	var root: Node = setup[0]
 	var target: Node2D = setup[1]
 	var fake_path := _temp_root + "unsupported_marker.gd"
-	_write_text(fake_path, "# @flowblocks-generated v2\nextends Node2D\nfunc _ready():\n\tpass\n")
+	_write_text(fake_path, "# @flowblocks-generated v3\nextends Node2D\nfunc _ready():\n\tpass\n")
 	var fake_script = load(fake_path)
 	target.set_script(fake_script)
 	var legacy_script = BlockScriptSerializationScript.new(

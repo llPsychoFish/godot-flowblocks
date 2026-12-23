@@ -34,6 +34,74 @@ You can also communicate with multiple nodes at the same time:
 
 From above, you can see that if you wish to switch context to another node, you first need to define a function in that other node, and then call it. Once execution jumps into that function, blocks will now act against that other node, and you'll have access to type-specific blocks belonging to that other node. You'll need to do this kind of thing if you want to e.g. trigger the removal of another node, or trigger an animation to start playing. This is both strong in conveying the concepts of objects and encapsulation, while also a bit tedious - we may revisit in the future!
 
+## Using a handwritten script with FlowBlocks
+
+You can keep writing normal GDScript on a node and use FlowBlocks on the same
+node. Your script stays untouched. FlowBlocks writes its generated script under
+`res://generated/flowblocks/` and makes it extend your script (or, when you
+switch manually, makes your script extend the generated script).
+
+When you click **Add FlowBlocks** on a node that already has a script, the
+panel tells you the script stays untouched and which generated file will be
+created. Adding is refused with a clear message for unsaved scenes, built-in
+(embedded) scripts, and scripts with syntax errors. After attaching, the panel
+shows **Attached to `res://...`** and buttons **Open my script** and **Open
+generated script**.
+
+- **Signals you declare** in your handwritten script appear in the block picker
+  under `Communication | Methods` as `when <signal> is emitted`. Attach blocks
+  below it. The generated handler uses the signal arguments and connects in
+  `_flowblocks_connect_signals()` before the ready blocks run.
+- **Methods you define with blocks** (`define method <name>`) are generated as
+  normal methods on the node. Your handwritten code can call them with
+  `has_method("<name>")` and `call("<name>", ...)`.
+- **Your hooks** `_ready_blocks`, `_process_blocks`, `_physics_process_blocks`,
+  and `_flowblocks_on_<signal>` are called through `has_method()`/`call()`.
+  Define one in your handwritten script and FlowBlocks calls it without
+  `super()`; you can add or remove it later.
+
+Example handwritten script:
+
+```gdscript
+extends CharacterBody2D
+
+signal jumped
+
+var log: Array[String] = []
+
+func _ready() -> void:
+    log.append("PLAYER ready")
+
+func _physics_process(delta: float) -> void:
+    if has_method("visual_action"):
+        call("visual_action")
+```
+
+In FlowBlocks, add `when jumped is emitted` blocks and a `define method
+visual_action` entry block. The generated script extends this file, connects
+`jumped` to `_jumped_blocks`, and exposes `visual_action()` so `call()` finds
+it. Your `_ready()` and `_physics_process()` keep running as written.
+
+## Editing the generated script and syncing back
+
+The generated file is machine-owned. If you edit it by hand, the FlowBlocks
+panel shows a generated-script-edited indicator and enables **Sync from
+GDScript**.
+
+1. Edit a managed function in the generated file and save it.
+2. Click **Sync from GDScript**. The preview shows how many blocks were
+   recognized, how many statements will be kept as raw code, and how many
+   problems were found.
+3. Click **Apply** to replace the visual-owned block data and regenerate the
+   file, or **Cancel** to leave everything unchanged.
+4. Ctrl+Z undoes the block change and restores the previous generated file.
+
+Only managed FlowBlocks functions are converted back. Handwritten code and the
+handwritten base script are never changed. Unsupported statements are kept as
+raw-code blocks with their exact text. A backup of the hand-edited generated
+file is kept. Syntax errors, conflicting edits, or unrecognized top-level members
+are reported and refused without changing anything.
+
 ## High Level Blocks
 
 We have some high level blocks for simplifying common game elements.
@@ -75,26 +143,52 @@ the handwritten script instead.
 Generated scripts use hooks instead of putting visual logic directly in
 lifecycle methods:
 
-- `_flowblocks_on_ready()`
-- `_flowblocks_on_process(delta)`
-- `_flowblocks_on_physics_process(delta)`
-- `_flowblocks_on_<signal_name>(...)` for signal blocks
+- `_ready_blocks()`
+- `_process_blocks(delta)`
+- `_physics_process_blocks(delta)`
+- `<signal_name>_blocks(...)` for signal blocks
 
-Signal connections happen in `_ready()` before `_flowblocks_on_ready()` and
-target `_flowblocks_on_<signal>` directly. FlowBlocks does not generate `_init()`.
+### Execution order
+
+When the target node enters the tree, execution runs in this order:
+
+1. **Handwritten code** — the user's own `_ready()`, `_process()`, etc. run first.
+2. **Base user hook** — if the user defined a hook method (e.g. `_ready_blocks`),
+   FlowBlocks calls it via `has_method()`/`call()` so the engine handles signal
+   arity and the user can override it without `super()`.
+3. **Blocks** — the generated visual logic runs last, inside the generated hook.
+
+Signal connections are established in `_flowblocks_connect_signals()` by
+`BlockCode` before deferred `_ready_blocks()` runs. Generated hooks are named
+`_<signal_name>_blocks` and are connected to the target's signals directly.
+FlowBlocks does not generate `_init()`.
 
 If your handwritten script extends a generated script and overrides a hook,
-call `super._flowblocks_on_*()` to keep the visual logic. For example:
+the generated code calls your hook via `call()` — you do not need `super()`.
+For example:
 
 ```gdscript
-func _flowblocks_on_ready() -> void:
-	super._flowblocks_on_ready()
-	print("Handwritten ready code")
+func _ready_blocks() -> void:
+    print("Handwritten ready code")
 ```
 
 **Raw override limitation:** overriding `_ready()`, `_process()`,
 `_physics_process()`, or `_init()` in a user script without calling `super()`
 bypasses generated setup, signal connections, or hooks.
+
+### Node processing flags
+
+FlowBlocks never forces the processing flag on. It reads/observes the target's
+`process_mode` and `process_priority` in `_ready()` and mirrors them onto the
+BlockCode node so blocks run under the same conditions as the target. A
+handwritten `set_process(false)` in the user's `_ready` keeps blocks off, and
+re-enabling processing resumes them.
+
+### Sibling ordering
+
+When a parent node and its BlockCode child both define lifecycle methods, the
+parent's methods run before the BlockCode's generated hooks. BlockCode nodes
+are placed after siblings in the tree so parent logic executes first.
 
 Legacy version-0 scenes keep the old inline runtime path. Loading a scene does
 not write generated files, and automatic migration is not active yet.

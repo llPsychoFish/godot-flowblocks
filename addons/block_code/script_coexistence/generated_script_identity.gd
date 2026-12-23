@@ -4,10 +4,12 @@ const MARKER_PREFIX := "# @flowblocks-generated v"
 const SOURCE_PREFIX := "# @flowblocks-source: "
 const HASH_PREFIX := "# @flowblocks-body-sha256: "
 const HEADER_HASH_PREFIX := "# @flowblocks-header-sha256: "
-const FORMAT_VERSION := 1
+const FORMAT_VERSION := 2
+const SUPPORTED_FORMAT_VERSIONS := [1, 2]
 const GENERATED_ROOT := "res://generated/flowblocks/"
 const ADOPTED_BASE_SUFFIX := "_adopted_base.gd"
 const LEGACY_TRAILING_NEWLINE_COUNTS := [1, 2, 3]
+const GENERATED_SUPER_MARKER := "# @flowblocks-generated-super"
 const ERROR_SYMLINK_NOT_ALLOWED := "symlink_not_allowed"
 const ERROR_PATH_RESOLUTION_FAILED := "path_resolution_failed"
 const ERROR_SYMLINK_CHECKS_UNSUPPORTED := "symlink_checks_unsupported"
@@ -65,16 +67,22 @@ static func top_generated_script(script):
 	return null
 
 
-static func make_source(body: String, source_id: String) -> String:
+static func generated_super_call(method_name: String, args: String) -> String:
+	return "super.%s(%s) %s" % [method_name, args, GENERATED_SUPER_MARKER]
+
+
+static func make_source(
+	body: String, source_id: String, format_version: int = FORMAT_VERSION
+) -> String:
 	var normalized_body := canonicalize_body(body)
 	var safe_source_id := str(source_id).replace("\r", " ").replace("\n", " ")
 	var body_hash := compute_body_hash(normalized_body)
-	var header_hash := compute_header_hash(FORMAT_VERSION, safe_source_id, body_hash)
+	var header_hash := compute_header_hash(format_version, safe_source_id, body_hash)
 	return (
 		"%s%d\n%s%s\n%s%s\n%s%s\n%s"
 		% [
 			MARKER_PREFIX,
-			FORMAT_VERSION,
+			format_version,
 			SOURCE_PREFIX,
 			safe_source_id,
 			HASH_PREFIX,
@@ -122,7 +130,7 @@ static func parse_header(source: String) -> Dictionary:
 		result.error = "Invalid FlowBlocks generated format version."
 		return result
 	result.version = int(version_text)
-	result.supported = result.version == FORMAT_VERSION
+	result.supported = SUPPORTED_FORMAT_VERSIONS.has(result.version)
 	if not result.supported:
 		result.error = "Unsupported FlowBlocks generated format version: %d." % result.version
 		return result

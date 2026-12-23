@@ -26,7 +26,7 @@ static func validate_result(result, context) -> Dictionary:
 	if signal_hooks is Dictionary and context != null:
 		for signal_name in signal_hooks:
 			var signal_key := str(signal_name)
-			var hook_name := "_flowblocks_on_%s" % signal_key
+			var hook_name := "_%s_blocks" % signal_key
 			var actual_arity := _extract_hook_arg_count(source, hook_name)
 			if actual_arity < 0:
 				errors.append(

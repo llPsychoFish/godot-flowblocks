@@ -6,13 +6,19 @@ extends Node
 const TxUtils := preload("res://addons/block_code/translation/utils.gd")
 const ScriptInheritancePlanner := preload("res://addons/block_code/script_coexistence/script_inheritance_planner.gd")
 const ScriptCoexistenceApplier := preload("res://addons/block_code/script_coexistence/script_coexistence_applier.gd")
+const Identity := preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
 
 @export var block_script: BlockScriptSerialization = null:
 	set = _set_block_script
 
+var _v2_driver_active := false
+
 
 func _init():
 	TxUtils.set_block_translation_domain(self)
+	# BlockCode only processes when it is driving v2 generated hooks.
+	set_process(false)
+	set_physics_process(false)
 
 
 func _ready():
@@ -20,6 +26,70 @@ func _ready():
 		return
 
 	_update_parent_script()
+
+	# Mirror the target's process mode and process priority so blocks run under
+	# the same conditions and in the same ordering as the target itself.
+	var parent: Node = get_parent()
+	if parent != null:
+		process_mode = parent.process_mode
+		process_priority = parent.process_priority
+		_setup_v2_runtime(parent)
+
+
+func _setup_v2_runtime(parent: Node) -> void:
+	_v2_driver_active = false
+	if not _is_v2_generated_chain(parent.get_script()):
+		set_process(false)
+		set_physics_process(false)
+		return
+	_v2_driver_active = true
+	if parent.has_method("_flowblocks_connect_signals"):
+		parent.call("_flowblocks_connect_signals")
+	var has_process_hook := parent.has_method("_process_blocks")
+	var has_physics_hook := parent.has_method("_physics_process_blocks")
+	# D6-011: Godot reports is_processing() false for a node without a
+	# _process method until set_process(true) is called. Enable the target's
+	# flag only when the user's script has no lifecycle method to control it;
+	# a handwritten set_process(false) in the user's _ready() still wins.
+	if has_process_hook:
+		if not parent.has_method("_process"):
+			parent.set_process(true)
+		set_process(true)
+	if has_physics_hook:
+		if not parent.has_method("_physics_process"):
+			parent.set_physics_process(true)
+		set_physics_process(true)
+	if parent.has_method("_ready_blocks"):
+		# Deferred so the user's handwritten _ready() still runs first.
+		parent.call_deferred("_ready_blocks")
+
+
+func _process(delta):
+	if not _v2_driver_active:
+		return
+	var parent: Node = get_parent()
+	if parent == null or not is_instance_valid(parent):
+		return
+	if parent.is_processing() and parent.has_method("_process_blocks"):
+		parent.call("_process_blocks", delta)
+
+
+func _physics_process(delta):
+	if not _v2_driver_active:
+		return
+	var parent: Node = get_parent()
+	if parent == null or not is_instance_valid(parent):
+		return
+	if parent.is_physics_processing() and parent.has_method("_physics_process_blocks"):
+		parent.call("_physics_process_blocks", delta)
+
+
+func _is_v2_generated_chain(script) -> bool:
+	var generated = Identity.top_generated_script(script)
+	if generated == null:
+		return false
+	var parsed: Dictionary = Identity.parse_header(generated.get_source_code())
+	return bool(parsed.get("valid", false)) and bool(parsed.get("supported", false)) and int(parsed.get("version", 0)) == 2
 
 
 func _get_custom_or_native_class(node: Node):
@@ -94,7 +164,10 @@ func _legacy_update_parent_script():
 			persist_properties[property.name] = parent.get(property.name)
 
 	parent.set_script(script)
-	parent.set_process(true)
+	# FlowBlocks never forces the processing flag on. It reads/observes the
+	# flag but never writes a value the user's code may have set, so a
+	# handwritten set_process(false) in the user's _ready keeps blocks off
+	# and re-enabling processing resumes them.
 
 	# Set persisted script variables in new script
 	for property_name in persist_properties:

@@ -223,8 +223,10 @@ func test_lifecycle_and_hook_overrides_are_allowed_with_super() -> void:
 		_ast_list([_print_ast(ready_def, "Allowed")]), _block_script(), context
 	)
 	assert_true(not generated.has_errors(), str(generated.errors))
-	assert_true(generated.source.contains("super._ready()"))
-	assert_true(generated.source.contains("super._flowblocks_on_ready()"))
+	assert_false(generated.source.contains("super."))
+	assert_false(generated.source.contains("func _ready("))
+	assert_true(generated.source.contains("func _ready_blocks() -> void:"))
+	assert_true(generated.source.contains("has_method(\"_flowblocks_on_ready\")"))
 	var collisions: Array = CollisionChecker.find_collisions(
 		context, _block_script(), generated
 	)
@@ -253,8 +255,8 @@ func test_reserved_namespace_and_helper_collisions_are_blocked() -> void:
 	result.signal_hooks = {"ping": [{"name": "value", "type": "int"}]}
 	result.declared_methods = [
 		"_flowblocks_connect_signals",
-		"_flowblocks_on_ready",
-		"_flowblocks_on_ping",
+		"_ready_blocks",
+		"_ping_blocks",
 		"_flowblocks_bad",
 	]
 	var collisions: Array = CollisionChecker.find_collisions(
@@ -262,11 +264,38 @@ func test_reserved_namespace_and_helper_collisions_are_blocked() -> void:
 	)
 	assert_true(_has_error(collisions, "reserved_generated_name", "_flowblocks_temp"), str(collisions))
 	assert_true(_has_error(collisions, "helper_collision", "_flowblocks_connect_signals"), str(collisions))
-	assert_true(_has_error(collisions, "hook_collision", "_flowblocks_on_ready"), str(collisions))
+	assert_true(_has_error(collisions, "reserved_namespace", "_flowblocks_on_ready"), str(collisions))
 	assert_true(_has_error(collisions, "reserved_generated_name", "_flowblocks_bad"), str(collisions))
-	assert_true(_has_error(collisions, "reserved_namespace", "_flowblocks_custom"), str(collisions))
-	assert_false(_has_error(collisions, "helper_collision", "_flowblocks_on_ping"), str(collisions))
-	assert_false(_has_error(collisions, "hook_collision", "_flowblocks_on_ping"), str(collisions))
+	assert_false(_has_error(collisions, "helper_collision", "_ping_blocks"), str(collisions))
+	assert_false(_has_error(collisions, "hook_collision", "_ping_blocks"), str(collisions))
+	assert_false(_has_error(collisions, "reserved_namespace", "_flowblocks_on_ping"), str(collisions))
+
+
+func test_base_generated_v2_hook_name_collides() -> void:
+	var base_path := _temp_root + "v2_hook_collision_base.gd"
+	_write_text(
+		base_path,
+		(
+			"extends Node2D\n"
+			+ "func _ready_blocks() -> void:\n"
+			+ "\tpass\n"
+		)
+	)
+	var context := _context(base_path)
+	var before := ScriptGenerator.generate_coexistence_script(
+		_ast_list([]), _block_script(), context
+	)
+	assert_eq(before.format_version, 2)
+	assert_eq(CollisionChecker.find_collisions(context, _block_script(), before).size(), 0)
+	var ready_def := _entry_definition(&"ready", "func _ready():")
+	var generated = ScriptGenerator.generate_coexistence_script(
+		_ast_list([_print_ast(ready_def, "Block")]), _block_script(), context
+	)
+	assert_true(not generated.has_errors(), str(generated.errors))
+	var collisions: Array = CollisionChecker.find_collisions(
+		context, _block_script(), generated
+	)
+	assert_true(_has_error(collisions, "hook_collision", "_ready_blocks"), str(collisions))
 
 
 func test_native_collision_blocks_editor_save_without_rename() -> void:

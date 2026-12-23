@@ -189,7 +189,8 @@ func test_commit_editor_direct_writes_valid_file_and_applies() -> void:
 	assert_eq(parsed["source_id"], "res://tests/test_scene.tscn::Player")
 	assert_not_null(target.get_script())
 	assert_eq(str(target.get_script().resource_path), generated_path)
-	assert_true(target.has_method("_flowblocks_on_ready"))
+	assert_true(target.has_method("_ready_blocks"))
+	assert_false(target.has_method("_flowblocks_on_ready"))
 	assert_eq(block_script.generated_script, result["source"])
 	assert_eq(block_script.generated_script_path, generated_path)
 	assert_eq(block_script.generated_script_body_hash, parsed["body_hash"])
@@ -236,7 +237,8 @@ func test_commit_editor_preserves_handwritten_script_and_properties() -> void:
 	assert_eq(plan["extends_target"], user_path)
 	var source := _read_text(generated_path)
 	assert_true(source.contains("extends \"%s\"" % user_path))
-	assert_true(source.contains("super._ready()"))
+	assert_false(source.contains("super."))
+	assert_true(source.contains("func _ready_blocks() -> void:"))
 	assert_eq(str(target.get_script().resource_path), generated_path)
 	assert_eq(target.health, 42)
 	assert_eq(block_script.generated_base_script_path, user_path)
@@ -649,7 +651,7 @@ func test_commit_editor_user_extends_refreshes_generated_base() -> void:
 	assert_true(generated_script.get_source_code().contains("print('NewUserBase')"))
 	assert_eq(target.health, 42)
 	assert_true(target.has_method("user_action"))
-	assert_true(target.has_method("_flowblocks_on_ready"))
+	assert_true(target.has_method("_ready_blocks"))
 	root.free()
 
 
