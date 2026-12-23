@@ -13,4 +13,34 @@
 
 ## M0 — Format v2
 
-Status: in progress.
+Status: done.
+
+- `FORMAT_VERSION = 2`. New generated scripts have no `super.` and no lifecycle
+  overrides; they expose `_ready_blocks`, `_process_blocks`,
+  `_physics_process_blocks`, and `_<signal>_blocks`. Each lifecycle hook calls
+  the user's `_flowblocks_on_*` hook through `has_method()`/`call()`.
+- `BlockCode` drives the v2 hooks: connects signals, defers `_ready_blocks` so
+  the user's `_ready()` runs first, mirrors process mode/priority, and gates
+  `_process_blocks`/`_physics_process_blocks` on the parent's processing flag.
+- v1 files still parse, load, and run once; the BlockCode v2 driver stays inert
+  for v1/legacy chains. The frozen adoption path keeps emitting v1.
+- Updated generator, identity/header support, collision checker, and applier
+  version preservation. Adapted coexistence/step2/bug/sync tests to v2.
+- Added separate-process tests (saved scene loaded in a fresh Godot process):
+  base method added later, base method removed later, and
+  `USER_EXTENDS_GENERATED`.
+
+Proving runs:
+- Fresh import: `rm -rf .godot && godot --headless --import` -> exit 0.
+- Full suite: `godot --path . --headless -s addons/gut/gut_cmdln.gd -gexit`
+  - Scripts: 35, Tests: 436, Passing: 436, Asserts: 9352
+- Separate-process scenarios:
+  `godot --path . --headless -s addons/gut/gut_cmdln.gd -gexit -gselect=coexistence_separate_process`
+  - `3/3 passed`, `37` asserts:
+    - `test_separate_process_base_method_added_later` -> `["USER", "BLOCK"]`
+    - `test_separate_process_base_method_removed_later` -> `["BLOCK"]`
+    - `test_separate_process_user_extends_generated` -> `["USER", "BLOCK"]`
+- Coexistence bug suite: `-gselect=coexistence_bugs` -> `25/25 passed`,
+  `153` asserts.
+- Coexistence step2 suite: `-gselect=coexistence_step2` -> `10/10 passed`,
+  `74` asserts.

@@ -48,3 +48,9 @@ at the bottom.
 - **D6-012 — v1 is never double-run.** BlockCode only drives v2 hooks when the
   generated script in the target's chain has header version 2. v1/legacy
   scripts keep their own lifecycle wrappers and BlockCode's v2 driver is inert.
+- **D6-013 — Separate-process verification loads a saved fixture scene in a
+  headless child process.** The test packs the target + BlockCode into a
+  `.tscn` under `user://`, edits the handwritten base on disk afterwards, then
+  starts a fresh Godot process that loads the scene and generated script from
+  disk. This is the closest headless equivalent to reopening a project and
+  avoids touching `res://` during tests.
