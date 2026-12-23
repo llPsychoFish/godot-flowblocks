@@ -676,6 +676,9 @@ func test_planner_reserves_valid_owned_bridges_and_rejects_invalid_ones() -> voi
 	_write_text(base_path, extended_source)
 	provenance.adopted_base_sha256 = Identity.compute_bytes_sha256(extended_source.to_utf8_buffer())
 	assert_true(provenance.add_managed_bridge(existing))
+	var live_base = setup["target"].get_script().get_base_script()
+	assert_not_null(live_base)
+	live_base.source_code = extended_source
 
 	var result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
 	assert_true(result["ok"], str(result.get("error", "")))
@@ -683,14 +686,23 @@ func test_planner_reserves_valid_owned_bridges_and_rejects_invalid_ones() -> voi
 	assert_eq(result["existing_bridge_names"], ["_flowblocks_bridge_ready_1"])
 	assert_eq(result["existing_bridges"].size(), 1)
 	assert_eq(result["bridge_count"], 2)
-	var new_names: Array = []
+	var bridge_names: Array = []
+	var reused_ready_bridge: Dictionary = {}
 	for bridge in result["bridges"]:
-		new_names.append(str(bridge["name"]))
-	assert_true(new_names.has("_flowblocks_bridge_ready_2"), str(new_names))
-	assert_false(new_names.has("_flowblocks_bridge_ready_1"), str(new_names))
+		bridge_names.append(str(bridge["name"]))
+		if str(bridge["name"]) == "_flowblocks_bridge_ready_1":
+			reused_ready_bridge = bridge
+	assert_true(bridge_names.has("_flowblocks_bridge_ready_1"), str(bridge_names))
+	assert_true(bridge_names.has("_flowblocks_bridge_add_value_1"), str(bridge_names))
+	assert_false(bridge_names.has("_flowblocks_bridge_ready_2"), str(bridge_names))
+	assert_false(reused_ready_bridge.is_empty())
+	assert_true(bool(reused_ready_bridge.get("reused", false)))
+	assert_true(reused_ready_bridge["record"].dependent_functions.has("_ready"))
+	assert_eq(result["base_edit"]["inserted_bridges"], ["_flowblocks_bridge_add_value_1"])
 	var proposed_source := str(result["base_edit"]["proposed_source"])
-	assert_true(proposed_source.contains(existing.definition))
-	assert_true(proposed_source.contains("func _flowblocks_bridge_ready_2():"))
+	assert_eq(proposed_source.count(existing.definition), 1)
+	assert_true(proposed_source.contains("func _flowblocks_bridge_add_value_1(arg0):"))
+	assert_false(proposed_source.contains("func _flowblocks_bridge_ready_2():"))
 
 	var base_bytes_before := FileAccess.get_file_as_bytes(base_path)
 	var tampered_record = provenance.get_managed_bridge("_flowblocks_bridge_ready_1")
@@ -882,3 +894,223 @@ func test_collision_checker_rejects_invalid_managed_bridge_ownership() -> void:
 		_has_error(invalid_record_collisions, "invalid_managed_bridge", invalid_record.name),
 		str(invalid_record_collisions)
 	)
+
+
+func test_shared_bridge_stays_while_any_dependent_function_remains() -> void:
+	var parent_path := _write_parent_script()
+	var source := (
+		("extends \"%s\"\n" % parent_path)
+		+ "var ready_count: int = 0\n"
+		+ "var visual_ready_count: int = 0\n"
+		+ "var process_count: int = 0\n"
+		+ "func _ready():\n"
+		+ "\tsuper._ready()\n"
+		+ "\tready_count += 1\n"
+		+ "func _process(delta):\n"
+		+ "\tsuper._ready()\n"
+		+ "\tprocess_count += 1\n"
+	)
+	var setup := _commit_setup(source, ["_ready", "_process"])
+	var block_code = setup["block_code"]
+	var provenance = setup["block_script"].adoption_provenance
+	var base_path := str(provenance.adopted_base_path)
+	var result: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_true(result["ok"], str(result.get("error", "")))
+	assert_true(result["complete"], str(result["function_by_name"]["_ready"].get("reasons", "")))
+	assert_eq(result["bridge_count"], 1)
+	assert_eq(result["bridges"].size(), 1)
+	var bridge: Dictionary = result["bridges"][0]
+	assert_eq(str(bridge["name"]), "_flowblocks_bridge_ready_1")
+	var record: LifecycleBridgeRecord = bridge["record"]
+	assert_true(record.dependent_functions.has("_ready"))
+	assert_true(record.dependent_functions.has("_process"))
+	assert_eq(
+		result["function_by_name"]["_ready"]["super_calls"][0]["bridge_name"],
+		"_flowblocks_bridge_ready_1"
+	)
+	assert_eq(
+		result["function_by_name"]["_process"]["super_calls"][0]["bridge_name"],
+		"_flowblocks_bridge_ready_1"
+	)
+	assert_eq(result["base_edit"]["inserted_bridges"], ["_flowblocks_bridge_ready_1"])
+	var proposed_source := str(result["base_edit"]["proposed_source"])
+	assert_eq(proposed_source.count(str(bridge["definition"])), 1)
+
+	var retained := BridgeGenerator.plan_cleanup(
+		proposed_source,
+		result["bridges"],
+		{"base_path": base_path, "active_functions": ["_process"]}
+	)
+	assert_false(retained["ok"])
+	assert_eq(retained["error_code"], BridgeGenerator.ERROR_BRIDGE_REFERENCED)
+	assert_eq(retained["referenced_bridge_names"], ["_flowblocks_bridge_ready_1"])
+	assert_eq(retained["proposed_source"], proposed_source)
+	assert_false(retained["changed"])
+	assert_true(retained["removed_bridge_names"].is_empty())
+
+	var retained_by_source := BridgeGenerator.plan_cleanup(
+		proposed_source,
+		result["bridges"],
+		{
+			"base_path": base_path,
+			"generated_source": (
+				"func _process_blocks(delta):\n"
+				+ "\t_flowblocks_bridge_ready_1()\n"
+			),
+		}
+	)
+	assert_false(retained_by_source["ok"])
+	assert_eq(retained_by_source["error_code"], BridgeGenerator.ERROR_BRIDGE_REFERENCED)
+	assert_eq(retained_by_source["proposed_source"], proposed_source)
+
+	var retained_by_named_source := BridgeGenerator.plan_cleanup(
+		proposed_source,
+		result["bridges"],
+		{
+			"base_path": base_path,
+			"active_function_sources": {"_process": "_flowblocks_bridge_ready_1()"},
+		}
+	)
+	assert_false(retained_by_named_source["ok"])
+	assert_eq(retained_by_named_source["error_code"], BridgeGenerator.ERROR_BRIDGE_REFERENCED)
+
+	var removed := BridgeGenerator.plan_cleanup(
+		proposed_source,
+		result["bridges"],
+		{"base_path": base_path, "active_functions": []}
+	)
+	assert_true(removed["ok"], str(removed["errors"]))
+	assert_true(removed["changed"])
+	assert_eq(removed["removed_bridge_names"], ["_flowblocks_bridge_ready_1"])
+	assert_false(str(removed["proposed_source"]).contains("func _flowblocks_bridge_ready_1"))
+	_cleanup_scene(setup)
+
+
+func test_cleanup_retry_and_repeated_planning_do_not_duplicate_bridges() -> void:
+	var parent_path := _write_parent_script()
+	var source := (
+		("extends \"%s\"\n" % parent_path)
+		+ "var ready_count: int = 0\n"
+		+ "var visual_ready_count: int = 0\n"
+		+ "func _ready():\n"
+		+ "\tsuper._ready()\n"
+		+ "\tready_count += 1\n"
+	)
+	var setup := _commit_setup(source, ["_ready"])
+	var block_code = setup["block_code"]
+	var provenance = setup["block_script"].adoption_provenance
+	var base_path := str(provenance.adopted_base_path)
+	var first_plan: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_true(first_plan["ok"], str(first_plan.get("error", "")))
+	assert_true(first_plan["complete"], str(first_plan["function_by_name"]["_ready"].get("reasons", "")))
+	assert_eq(first_plan["bridge_count"], 1)
+	var second_plan: Dictionary = Planner.plan(block_code, null, SCENE_PATH)
+	assert_true(second_plan["ok"], str(second_plan.get("error", "")))
+	assert_eq(second_plan["bridges"].size(), first_plan["bridges"].size())
+	assert_eq(
+		second_plan["base_edit"]["proposed_source"],
+		first_plan["base_edit"]["proposed_source"]
+	)
+	var proposed_source := str(first_plan["base_edit"]["proposed_source"])
+	var definition := str(first_plan["bridges"][0]["definition"])
+	assert_eq(proposed_source.count(definition), 1)
+
+	var failed := BridgeGenerator.plan_cleanup(
+		proposed_source,
+		first_plan["bridges"],
+		{"base_path": base_path, "expected_source_sha256": "0".repeat(64)}
+	)
+	assert_false(failed["ok"])
+	assert_eq(failed["error_code"], BridgeGenerator.ERROR_SOURCE_HASH_MISMATCH)
+	assert_eq(failed["proposed_source"], proposed_source)
+	assert_false(failed["changed"])
+
+	var cleanup_options := {
+		"base_path": base_path,
+		"expected_source_sha256": BridgeGenerator.definition_hash(proposed_source),
+		"active_functions": [],
+	}
+	var retried := BridgeGenerator.plan_cleanup(
+		proposed_source, first_plan["bridges"], cleanup_options
+	)
+	assert_true(retried["ok"], str(retried["errors"]))
+	assert_true(retried["changed"])
+	assert_eq(retried["removed_bridge_names"], ["_flowblocks_bridge_ready_1"])
+	assert_false(str(retried["proposed_source"]).contains("_flowblocks_bridge_ready_1"))
+	var repeated := BridgeGenerator.plan_cleanup(
+		proposed_source, first_plan["bridges"], cleanup_options
+	)
+	assert_true(repeated["ok"], str(repeated["errors"]))
+	assert_eq(repeated["proposed_source"], retried["proposed_source"])
+
+	var cleanup_again := BridgeGenerator.plan_cleanup(
+		str(retried["proposed_source"]),
+		first_plan["bridges"],
+		{"base_path": base_path, "active_functions": []}
+	)
+	assert_false(cleanup_again["ok"])
+	assert_true(
+		_error_codes(cleanup_again).has(BridgeGenerator.ERROR_BRIDGE_MISSING),
+		str(cleanup_again["errors"])
+	)
+	_cleanup_scene(setup)
+
+
+func test_developer_bridge_like_method_is_not_owned_and_collisions_are_avoided() -> void:
+	var path := SOURCE_ROOT + "developer_bridge_like.gd"
+	_write_base_script(
+		path,
+		"",
+		"func _flowblocks_bridge_custom_99():\n\tpass\n"
+	)
+	var collisions: Array = CollisionChecker.find_collisions(
+		_collision_context(path),
+		BlockScriptSerializationScript.new("Node2D", [], [], "", 1),
+		_collision_result(path)
+	)
+	assert_true(
+		_has_error(collisions, "unowned_bridge", "_flowblocks_bridge_custom_99"),
+		str(collisions)
+	)
+	assert_false(
+		_has_error(collisions, "reserved_namespace", "_flowblocks_bridge_custom_99"),
+		str(collisions)
+	)
+
+	var forbidden := BridgeGenerator.collect_forbidden_identifiers(
+		"extends Node\nfunc _flowblocks_bridge_ready_1():\n\tpass\n",
+		"extends \"base.gd\"\nvar _flowblocks_bridge_ready_2 = 0\n",
+		["extends Node\nfunc _flowblocks_bridge_ready_3():\n\tpass\n"],
+		[]
+	)
+	var allocated := BridgeGenerator.allocate_name("_ready", forbidden, {}, {})
+	assert_eq(allocated, "_flowblocks_bridge_ready_4")
+
+
+func test_ambiguous_owned_bridge_definitions_are_rejected() -> void:
+	var parent_path := _write_bridge_parent_script()
+	var first := _record("_flowblocks_bridge_ready_1", "_ready", BridgeGenerator.KIND_STATEMENT, 0)
+	var second := _record("_flowblocks_bridge_ready_2", "_ready", BridgeGenerator.KIND_STATEMENT, 0)
+	var source := (
+		("extends \"%s\"\n" % parent_path)
+		+ first.definition
+		+ "\n"
+		+ second.definition
+	)
+	var provenance = AdoptionProvenanceScript.new()
+	provenance.state = AdoptionProvenanceScript.STATE_OWNERSHIP_READY
+	assert_true(provenance.add_managed_bridge(first))
+	assert_true(provenance.add_managed_bridge(second))
+	var validation: Dictionary = BridgeGenerator.validate_owned_bridges(
+		provenance, source, {"base_path": BASE_PATH}
+	)
+	assert_false(validation["ok"])
+	assert_true(
+		_error_codes(validation).has(BridgeGenerator.ERROR_AMBIGUOUS_DEFINITION),
+		str(validation["errors"])
+	)
+	var cleanup := BridgeGenerator.plan_cleanup(
+		source, [first, second], {"base_path": BASE_PATH, "active_functions": []}
+	)
+	assert_true(cleanup["ok"], str(cleanup["errors"]))
+	assert_eq(cleanup["removed_bridge_names"].size(), 2)

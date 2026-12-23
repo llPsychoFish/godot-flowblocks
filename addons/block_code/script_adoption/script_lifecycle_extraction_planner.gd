@@ -433,6 +433,30 @@ static func plan(
 			identifiers[existing_name] = true
 			bridge_reserved[existing_name] = true
 	var bridge_counters := {}
+	var bridge_registry := {}
+	for existing_record in existing_bridge_records:
+		if not (existing_record is LifecycleBridgeRecord):
+			continue
+		var existing_newline := BridgeGenerator.newline_style_for(existing_record.definition)
+		var existing_key := BridgeGenerator.signature_key(
+			existing_record.target_method,
+			existing_record.bridge_kind,
+			existing_record.argument_count,
+			existing_newline
+		)
+		bridge_registry[existing_key] = {
+			"name": existing_record.name,
+			"target_method": existing_record.target_method,
+			"bridge_kind": existing_record.bridge_kind,
+			"argument_count": existing_record.argument_count,
+			"definition": existing_record.definition,
+			"definition_sha256": existing_record.definition_sha256,
+			"newline_style": existing_newline,
+			"record": existing_record.duplicate_record(),
+			"new": false,
+			"reused": true,
+			"used": false,
+		}
 
 	var functions: Array = []
 	for selected_name in provenance_selected:
@@ -448,6 +472,7 @@ static func plan(
 			identifiers,
 			bridge_reserved,
 			bridge_counters,
+			bridge_registry,
 			base_path,
 			actual_base_sha256
 		)
@@ -486,9 +511,10 @@ static func plan(
 	}
 
 	var global_bridges: Array = []
-	for entry in extractable_entries:
-		for bridge in entry.get("bridges", []):
-			global_bridges.append(bridge)
+	for key in bridge_registry.keys():
+		var registry_entry: Dictionary = bridge_registry[key]
+		if bool(registry_entry.get("used", false)):
+			global_bridges.append(_bridge_dict_from_registry_entry(registry_entry))
 	global_bridges.sort_custom(func(a, b):
 		if int(a.get("source_start_offset", 0)) != int(b.get("source_start_offset", 0)):
 			return int(a.get("source_start_offset", 0)) < int(b.get("source_start_offset", 0))
@@ -1093,6 +1119,7 @@ static func _plan_function(
 	identifiers: Dictionary,
 	bridge_reserved: Dictionary,
 	bridge_counters: Dictionary,
+	bridge_registry: Dictionary,
 	base_path: String = "",
 	base_sha256_before: String = "",
 ) -> Dictionary:
@@ -1247,6 +1274,7 @@ static func _plan_function(
 		if reasons.is_empty():
 			var local_counters: Dictionary = bridge_counters.duplicate(true)
 			var local_reserved: Dictionary = bridge_reserved.duplicate(true)
+			var local_registry: Dictionary = _clone_bridge_registry(bridge_registry)
 			var planned_bridges: Array = []
 			var newline_style := BridgeGenerator.newline_style_for(base_source)
 			for call_index in range(super_calls.size()):
@@ -1257,32 +1285,63 @@ static func _plan_function(
 					if bool(call.get("expression_context", false))
 					else BridgeGenerator.KIND_STATEMENT
 				)
-				var bridge_name := BridgeGenerator.allocate_name(
-					target_method, identifiers, local_reserved, local_counters
+				var argument_count := int(call.get("argument_count", 0))
+				var signature_key := BridgeGenerator.signature_key(
+					target_method, bridge_kind, argument_count, newline_style
 				)
+				var registry_entry: Dictionary = local_registry.get(signature_key, {})
+				var bridge_name := ""
+				if registry_entry.is_empty():
+					bridge_name = BridgeGenerator.allocate_name(
+						target_method, identifiers, local_reserved, local_counters
+					)
+					var record := BridgeGenerator.make_record(
+						bridge_name,
+						target_method,
+						bridge_kind,
+						argument_count,
+						name,
+						str(call.get("call_text", "")),
+						str(call.get("arguments", "")),
+						int(call.get("start_offset", 0)),
+						int(call.get("end_offset", 0)),
+						int(call.get("line", 0)),
+						int(call.get("column", 0)),
+						newline_style,
+						base_path,
+						base_sha256_before
+					)
+					_ensure_dependent_function(record, name)
+					registry_entry = {
+						"name": bridge_name,
+						"target_method": target_method,
+						"bridge_kind": bridge_kind,
+						"argument_count": argument_count,
+						"definition": record.definition,
+						"definition_sha256": record.definition_sha256,
+						"newline_style": newline_style,
+						"record": record,
+						"new": true,
+						"reused": false,
+						"used": true,
+					}
+					local_registry[signature_key] = registry_entry
+					planned_bridges.append(_bridge_dict_from_registry_entry(registry_entry))
+				else:
+					bridge_name = str(registry_entry.get("name", ""))
+					var existing_record = registry_entry.get("record", null)
+					if existing_record is LifecycleBridgeRecord:
+						var updated_record: LifecycleBridgeRecord = existing_record.duplicate_record()
+						_ensure_dependent_function(updated_record, name)
+						registry_entry["record"] = updated_record
+					registry_entry["used"] = true
+					if not bool(registry_entry.get("new", false)):
+						registry_entry["reused"] = true
+					local_registry[signature_key] = registry_entry
 				call["bridge_kind"] = bridge_kind
 				call["bridge_name"] = bridge_name
-				var argument_count := int(call.get("argument_count", 0))
-				var record := BridgeGenerator.make_record(
-					bridge_name,
-					target_method,
-					bridge_kind,
-					argument_count,
-					name,
-					str(call.get("call_text", "")),
-					str(call.get("arguments", "")),
-					int(call.get("start_offset", 0)),
-					int(call.get("end_offset", 0)),
-					int(call.get("line", 0)),
-					int(call.get("column", 0)),
-					newline_style,
-					base_path,
-					base_sha256_before
-				)
-				var bridge: Dictionary = record.to_dict()
-				bridge["record"] = record
-				planned_bridges.append(bridge)
-				call["bridge_definition"] = record.definition
+				call["bridge_definition"] = str(registry_entry.get("definition", ""))
+				call["bridge_reused"] = bool(registry_entry.get("reused", false))
 			var transformed_body := _replace_super_calls(body_source, super_calls)
 			entry["transformed_body"] = transformed_body
 			var transformed_conversion := _conversion_info(transformed_body, conversion_context)
@@ -1309,6 +1368,9 @@ static func _plan_function(
 				bridge_reserved.clear()
 				for key in local_reserved.keys():
 					bridge_reserved[key] = local_reserved[key]
+				bridge_registry.clear()
+				for key in local_registry.keys():
+					bridge_registry[key] = local_registry[key]
 	if not entry["original_conversion"].is_empty() and entry["transformed_conversion"].is_empty():
 		entry["transformed_conversion"] = entry["original_conversion"].duplicate(true)
 	if entry["conversion"].is_empty():
@@ -1328,6 +1390,45 @@ static func _plan_function(
 			call["bridge_definition"] = ""
 		entry["bridges"] = []
 	return entry
+
+
+static func _clone_bridge_registry(registry: Dictionary) -> Dictionary:
+	var clone := {}
+	for key in registry.keys():
+		var source_entry: Dictionary = registry[key]
+		var entry: Dictionary = source_entry.duplicate(false)
+		var record = source_entry.get("record", null)
+		if record is LifecycleBridgeRecord:
+			entry["record"] = record.duplicate_record()
+		clone[key] = entry
+	return clone
+
+
+static func _ensure_dependent_function(record, function_name: String) -> void:
+	if record == null or not (record is LifecycleBridgeRecord):
+		return
+	var clean_name := function_name.strip_edges()
+	if clean_name.is_empty():
+		return
+	if record.source_function.strip_edges().is_empty():
+		record.source_function = clean_name
+	if not record.dependent_functions.has(clean_name):
+		record.dependent_functions.append(clean_name)
+
+
+static func _bridge_dict_from_registry_entry(entry: Dictionary) -> Dictionary:
+	var record = entry.get("record", null)
+	var result: Dictionary = record.to_dict() if record is LifecycleBridgeRecord else {}
+	result["name"] = str(entry.get("name", ""))
+	result["target_method"] = str(entry.get("target_method", ""))
+	result["bridge_kind"] = str(entry.get("bridge_kind", ""))
+	result["argument_count"] = int(entry.get("argument_count", 0))
+	result["definition"] = str(entry.get("definition", ""))
+	result["definition_sha256"] = str(entry.get("definition_sha256", ""))
+	result["record"] = record
+	result["reused"] = bool(entry.get("reused", false))
+	result["new"] = bool(entry.get("new", false))
+	return result
 
 
 static func _reason(code: String, message: String) -> Dictionary:
