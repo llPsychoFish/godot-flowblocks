@@ -12,6 +12,7 @@ const PreservedCodeRegion = preload("res://addons/block_code/script_sync/preserv
 const ManagedFunctionBaseline = preload("res://addons/block_code/script_coexistence/managed_function_baseline.gd")
 const RawCode = preload("res://addons/block_code/script_sync/raw_code.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
+const ScriptSyncChangeDetector = preload("res://addons/block_code/script_sync/script_sync_change_detector.gd")
 
 static var _known_disk_sources: Dictionary = {}
 
@@ -226,6 +227,9 @@ static func commit_editor(
 		str(result["metadata"]["body_hash"]),
 		str(result["metadata"]["base_script_path"])
 	)
+	block_script.managed_function_baselines = _baselines_for_generated_source(
+		source, block_script, ast_list
+	)
 	if ast_list != null and block_script.has_method("update_from_ast_list"):
 		block_script.update_from_ast_list(ast_list)
 	result["ok"] = true
@@ -338,6 +342,9 @@ static func commit_editor_with_undo(
 		"generated_base_script_path": str(result["metadata"]["base_script_path"]),
 		"block_serialization_trees": new_trees,
 		"preserved_regions": _snapshot_preserved_regions(block_script.get("preserved_regions")),
+		"managed_function_baselines": _baselines_for_generated_source(
+			source, block_script, ast_list
+		),
 		"version": 1,
 	}
 	var new_state := _make_transaction_state(
@@ -391,6 +398,8 @@ static func commit_editor_with_undo(
 	result["ok"] = true
 	result["applied"] = true
 	result["needs_confirmation"] = false
+	if not str(transaction_result.get("backup_path", "")).is_empty():
+		result["backup_path"] = str(transaction_result["backup_path"])
 	return result
 
 
@@ -428,7 +437,11 @@ static func apply_editor_transaction_state(
 		failure["rollback_error"] = restore_error
 		return failure
 	_restore_serialization(block_script, state.get("serialization", {}))
-	return {"ok": true, "error": ""}
+	var backup_path := ""
+	var file_write_result = file_result.get("write_result")
+	if file_write_result is Dictionary:
+		backup_path = str(file_write_result.get("backup_path", ""))
+	return {"ok": true, "error": "", "backup_path": backup_path}
 
 
 static func _preflight_undo_write(
@@ -989,6 +1002,52 @@ static func script_matches_mode(
 			expected_body_hash
 		)
 	return false
+
+
+static func _baselines_for_generated_source(source: String, block_script, ast_list) -> Array:
+	var hooks: Array = []
+	var methods: Array = []
+	if block_script != null:
+		for baseline in block_script.get("managed_function_baselines"):
+			if baseline == null:
+				continue
+			var baseline_name := str(baseline.function_name)
+			if str(baseline.section_id).begins_with("hook:"):
+				if not hooks.has(baseline_name):
+					hooks.append(baseline_name)
+			else:
+				if not methods.has(baseline_name):
+					methods.append(baseline_name)
+	if ast_list != null:
+		var entry_asts: Array = ast_list.get_top_level_nodes_of_type(Types.BlockType.ENTRY)
+		for entry_ast in entry_asts:
+			if entry_ast == null or entry_ast.root == null or entry_ast.root.data == null:
+				continue
+			var block_name := str(entry_ast.root.data.name)
+			var signal_name := str(entry_ast.root.data.get("signal_name"))
+			if block_name == "ready":
+				if not hooks.has("_ready_blocks"):
+					hooks.append("_ready_blocks")
+			elif block_name == "process":
+				if not hooks.has("_process_blocks"):
+					hooks.append("_process_blocks")
+			elif block_name == "physics_process":
+				if not hooks.has("_physics_process_blocks"):
+					hooks.append("_physics_process_blocks")
+			elif not signal_name.is_empty():
+				var hook_name := "_%s_blocks" % signal_name
+				if not hooks.has(hook_name):
+					hooks.append(hook_name)
+			elif block_name == "define_method":
+				var raw_name := str(entry_ast.root.arguments.get("method_name", "")).strip_edges()
+				if raw_name.length() >= 2 and (
+					(raw_name.begins_with("\"") and raw_name.ends_with("\""))
+					or (raw_name.begins_with("'") and raw_name.ends_with("'"))
+				):
+					raw_name = raw_name.substr(1, raw_name.length() - 2)
+				if not raw_name.is_empty() and not methods.has(raw_name):
+					methods.append(raw_name)
+	return ScriptSyncChangeDetector.extract_baselines(source, methods, hooks)
 
 
 static func _expected_body_hash(source: String) -> String:
