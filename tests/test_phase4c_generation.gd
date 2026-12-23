@@ -93,18 +93,17 @@ func test_golden_generator_output_without_raw_or_preserved_is_identical() -> voi
 		"extends Node2D\n\n"
 		+ "var a: int\n"
 		+ "var b: float\n\n"
-		+ "func _ready() -> void:\n"
-		+ "\t_flowblocks_connect_signals()\n"
-		+ "\t_flowblocks_on_ready()\n\n"
-		+ "func _process(delta) -> void:\n"
-		+ "\t_flowblocks_on_process(delta)\n\n"
+		+ "func _ready_blocks() -> void:\n"
+		+ "\tif has_method(\"_flowblocks_on_ready\"):\n"
+		+ "\t\tcall(\"_flowblocks_on_ready\")\n"
+		+ "\tprint('Ready')\n\n"
+		+ "func _process_blocks(delta) -> void:\n"
+		+ "\tif has_method(\"_flowblocks_on_process\"):\n"
+		+ "\t\tcall(\"_flowblocks_on_process\", delta)\n"
+		+ "\tprint('Process')\n\n"
 		+ "func _flowblocks_connect_signals() -> void:\n"
 		+ "\tif has_signal(\"ping\") and not is_connected(\"ping\", _ping_blocks):\n"
 		+ "\t\tconnect(\"ping\", _ping_blocks)\n\n"
-		+ "func _flowblocks_on_ready() -> void:\n"
-		+ "\tprint('Ready')\n\n"
-		+ "func _flowblocks_on_process(delta) -> void:\n"
-		+ "\tprint('Process')\n\n"
 		+ "func _ping_blocks() -> void:\n"
 		+ "\tif has_method(\"_flowblocks_on_ping\"):\n"
 		+ "\t\tcall(\"_flowblocks_on_ping\")\n"
@@ -135,7 +134,9 @@ func test_raw_block_generation_preserves_indentation_and_is_opaque() -> void:
 	assert_true(not result.has_errors(), str(result.errors))
 	assert_false(result.source.contains("__name_1"))
 	assert_true(result.source.contains(
-		"func _flowblocks_on_ready() -> void:\n"
+		"func _ready_blocks() -> void:\n"
+		+ "\tif has_method(\"_flowblocks_on_ready\"):\n"
+		+ "\t\tcall(\"_flowblocks_on_ready\")\n"
 		+ "\tvar a = 1\n\tvar __name = \"kept\"\n\n\tif a > 0:\n\t\tprint(__name)\n\t   \n\tprint(a)\n"
 	))
 	var validation: Dictionary = Validator.validate_source(result.source, context)
@@ -157,7 +158,9 @@ func test_raw_generation_preserves_crlf_content_and_generated_file_uses_lf() -> 
 	assert_true(not result.has_errors(), str(result.errors))
 	assert_false(result.source.contains("\r"))
 	assert_true(result.source.contains(
-		"func _flowblocks_on_ready() -> void:\n"
+		"func _ready_blocks() -> void:\n"
+		+ "\tif has_method(\"_flowblocks_on_ready\"):\n"
+		+ "\t\tcall(\"_flowblocks_on_ready\")\n"
 		+ "\tvar a = 1\n\n\tvar b = 2\n\tif a > 0:\n\t\tprint(b)\n"
 	))
 	var validation: Dictionary = Validator.validate_source(result.source, context)
@@ -173,9 +176,10 @@ func _fixture_body() -> String:
 		+ "func custom_helper() -> void:\n"
 		+ "\tvar message = \"keep this text\"\n\n"
 		+ "\tprint(message)\n\n"
-		+ "func _ready() -> void:\n"
-		+ "\t_flowblocks_on_ready()\n\n"
-		+ "# comment between wrapper and hook\n"
+		+ "func _ready_blocks() -> void:\n"
+		+ "\tif has_method(\"_flowblocks_on_ready\"):\n"
+		+ "\t\tcall(\"_flowblocks_on_ready\")\n\n"
+		+ "# comment between hook and helper\n"
 		+ "func helper_between() -> void:\n"
 		+ "\tprint(\"between\")\n\n"
 		+ "func _flowblocks_on_ready() -> void:\n"
@@ -187,7 +191,7 @@ func _fixture_body() -> String:
 func _preserved_regions_from_fixture(source_id: String) -> Array[PreservedCodeRegion]:
 	var fixture_source := Identity.make_source(_fixture_body(), source_id)
 	var split := Splitter.split(fixture_source, {
-		"managed_hook_names": ["_flowblocks_on_ready"],
+		"managed_hook_names": ["_ready_blocks", "_flowblocks_on_ready"],
 	})
 	assert_eq(split["errors"].size(), 0, str(split["errors"]))
 	var regions: Array[PreservedCodeRegion] = []
@@ -210,11 +214,10 @@ func _assert_preserved_order(source: String, regions: Array[PreservedCodeRegion]
 	assert_lt(source.find("# top-level note before custom data"), source.find("var custom_health = 100"))
 	assert_lt(source.find("var custom_health = 100"), source.find("# custom helper comment"))
 	assert_lt(source.find("# custom helper comment"), source.find("func custom_helper() -> void:"))
-	assert_lt(source.find("func custom_helper() -> void:"), source.find("func _ready() -> void:"))
-	assert_lt(source.find("func _ready() -> void:"), source.find("# comment between wrapper and hook"))
-	assert_lt(source.find("# comment between wrapper and hook"), source.find("func helper_between() -> void:"))
-	assert_lt(source.find("func helper_between() -> void:"), source.find("func _flowblocks_on_ready() -> void:"))
-	assert_lt(source.find("func _flowblocks_on_ready() -> void:"), source.find("# trailing custom comment"))
+	assert_lt(source.find("func custom_helper() -> void:"), source.find("func _ready_blocks() -> void:"))
+	assert_lt(source.find("func _ready_blocks() -> void:"), source.find("# comment between hook and helper"))
+	assert_lt(source.find("# comment between hook and helper"), source.find("func helper_between() -> void:"))
+	assert_lt(source.find("func helper_between() -> void:"), source.find("# trailing custom comment"))
 	assert_false(source.contains("\n\n\n"))
 
 
@@ -231,7 +234,7 @@ func test_preserved_regions_integration_with_visual_edit_validation_and_reload()
 		+ "\tprint(message)"
 	))
 	assert_eq(regions[1].source, (
-		"# comment between wrapper and hook\n"
+		"# comment between hook and helper\n"
 		+ "func helper_between() -> void:\n"
 		+ "\tprint(\"between\")"
 	))

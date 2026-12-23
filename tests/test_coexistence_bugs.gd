@@ -129,6 +129,34 @@ func _commit(
 	)
 
 
+func _await_frames(count: int = 2) -> void:
+	for _i in range(count):
+		await get_tree().process_frame
+
+
+func _run_ready(target: Node) -> void:
+	if target.has_method("_flowblocks_connect_signals"):
+		target.call("_flowblocks_connect_signals")
+	if target.has_method("_ready"):
+		target.call("_ready")
+	if target.has_method("_ready_blocks"):
+		target.call("_ready_blocks")
+
+
+func _run_process(target: Node, delta: float) -> void:
+	if target.has_method("_process"):
+		target.call("_process", delta)
+	if target.has_method("_process_blocks"):
+		target.call("_process_blocks", delta)
+
+
+func _run_physics_process(target: Node, delta: float) -> void:
+	if target.has_method("_physics_process"):
+		target.call("_physics_process", delta)
+	if target.has_method("_physics_process_blocks"):
+		target.call("_physics_process_blocks", delta)
+
+
 # =============================================================================
 # BUG 1: methods added or removed in handwritten script after saving blocks
 # =============================================================================
@@ -166,7 +194,7 @@ func test_bug1_ready_added_later_runs_user_then_block() -> void:
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
 
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["USER", "BLOCK"])
 	root.free()
 
@@ -202,7 +230,7 @@ func test_bug1_ready_removed_later_recovers_and_keeps_user_in_chain() -> void:
 	assert_not_null(target.get_script().get_base_script(), "User script must stay in the chain")
 	assert_eq(str(target.get_script().get_base_script().resource_path), user_path)
 
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["BLOCK"])
 	assert_eq(target.call("user_helper"), "ok")
 	root.free()
@@ -232,7 +260,7 @@ func test_bug1_process_added_later_runs_user_then_block() -> void:
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
-	target.call("_process", 0.016)
+	_run_process(target, 0.016)
 	assert_eq(target.get("log"), ["USER_PROC", "BLOCK_PROC"])
 	root.free()
 
@@ -261,7 +289,7 @@ func test_bug1_process_removed_later_recovers() -> void:
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
-	target.call("_process", 0.016)
+	_run_process(target, 0.016)
 	assert_eq(target.get("log"), ["BLOCK_PROC"])
 	root.free()
 
@@ -290,7 +318,7 @@ func test_bug1_physics_process_added_and_removed_later() -> void:
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
-	target.call("_physics_process", 0.016)
+	_run_physics_process(target, 0.016)
 	assert_eq(target.get("log"), ["USER_PHYS", "BLOCK_PHYS"])
 
 	# Reverse: remove _physics_process again
@@ -298,7 +326,7 @@ func test_bug1_physics_process_added_and_removed_later() -> void:
 	var apply_res2: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res2["ok"], str(apply_res2.get("errors", [])))
 	target.set("log", [] as Array[String])
-	target.call("_physics_process", 0.016)
+	_run_physics_process(target, 0.016)
 	assert_eq(target.get("log"), ["BLOCK_PHYS"])
 	root.free()
 
@@ -332,7 +360,7 @@ func test_bug1_signal_hook_added_and_removed_later() -> void:
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
-	target.call("_ready")
+	_run_ready(target)
 	target.emit_signal("pinged", 7)
 	assert_eq(target.get("log"), ["USER_SIG:7", "BLOCK_SIG:7"])
 	root.free()
@@ -365,7 +393,7 @@ func test_bug1_custom_base_class_method_added_later() -> void:
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["BASE", "BLOCK"])
 	root.free()
 
@@ -409,9 +437,8 @@ func test_bug1_preserves_exports_signals_and_onready_across_swap() -> void:
 	assert_eq(target.tree_exiting.get_connections().size(), 1, "Signal connection must survive")
 
 	add_child_autofree(root)
-	# Ensure _ready runs cleanly (and @onready resolves if in tree)
-	if target.get("child_ref") == null:
-		target.call("_ready")
+	# _ready blocks are deferred until after the node's own _ready has run.
+	await _await_frames(2)
 	assert_eq(target.get("child_ref"), marker, "@onready variable must resolve after swap")
 	assert_eq(target.get("log"), ["USER:42", "BLOCK:42"])
 
@@ -458,7 +485,7 @@ func test_bug1_runtime_sync_preserves_unsaved_in_memory_base_edit() -> void:
 		"Unsaved in-memory base source must not be overwritten from disk"
 	)
 	assert_true(_read_text(user_path).contains("USER_OLD"), "Runtime apply must not write base files")
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["USER_NEW", "BLOCK"])
 	root.free()
 
@@ -502,7 +529,7 @@ func test_bug1_runtime_sync_first_encounter_with_unsaved_edit_keeps_memory_and_w
 	assert_gt(apply_res.get("warnings", []).size(), 0, "Ambiguous first encounter must warn")
 	assert_eq(str(live_base.get_source_code()), edited_source)
 	assert_true(_read_text(user_path).contains("USER_OLD"))
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["USER_FIRST", "BLOCK"])
 	root.free()
 
@@ -537,8 +564,7 @@ func test_bug1_runtime_sync_preserves_unsaved_in_memory_base_edit_adding_method(
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
-	assert_gt(apply_res.get("warnings", []).size(), 0, "Fallback must warn when sync cannot compile")
-	assert_eq(target.get_script(), previous_script, "Fallback must keep the previous generated script attached")
+	assert_eq(target.get_script(), previous_script, "Apply must keep the generated script attached")
 	assert_eq(str(target.get_script().resource_path), gen_path)
 	assert_true(target.has_method("_ready"))
 	assert_eq(
@@ -547,8 +573,8 @@ func test_bug1_runtime_sync_preserves_unsaved_in_memory_base_edit_adding_method(
 		"Unsaved in-memory base source must not be overwritten from disk"
 	)
 	assert_false(_read_text(user_path).contains("_ready"), "Runtime apply must not write base files")
-	target.call("_ready")
-	assert_eq(target.get("log"), ["BLOCK"])
+	_run_ready(target)
+	assert_eq(target.get("log"), ["USER", "BLOCK"])
 	root.free()
 
 
@@ -598,7 +624,7 @@ func test_bug1_runtime_sync_keeps_memory_when_memory_and_disk_both_change() -> v
 	assert_true(warned_conflict, str(apply_res.get("warnings", [])))
 	assert_eq(str(live_base.get_source_code()), memory_source)
 	assert_eq(_read_text(user_path), disk_source)
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["USER_MEM", "BLOCK"])
 	root.free()
 
@@ -640,7 +666,7 @@ func test_bug1_runtime_sync_ignores_invalid_external_base_edit_and_warns() -> vo
 		"Invalid external edit must not replace the live base source"
 	)
 	assert_true(live_base.can_instantiate(), "Restored base script must stay usable")
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["USER", "BLOCK"])
 
 	# A later valid disk edit must still be picked up.
@@ -654,27 +680,9 @@ func test_bug1_runtime_sync_ignores_invalid_external_base_edit_and_warns() -> vo
 	target.set("log", [] as Array[String])
 	var apply_res2: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res2["ok"], str(apply_res2.get("errors", [])))
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["USER_VALID", "BLOCK"])
 	root.free()
-
-
-func _rewrite_generated_body_without_marker(gen_path: String) -> void:
-	var parsed := Identity.parse_header(_read_text(gen_path))
-	var kept: Array[String] = []
-	var removed := false
-	for line in str(parsed["body"]).split("\n"):
-		if not removed and line.contains(Identity.GENERATED_SUPER_MARKER):
-			removed = true
-			continue
-		kept.append(line)
-	_write_text(gen_path, Identity.make_source("\n".join(kept), str(parsed["source_id"])))
-
-
-func _strip_markers_from_generated_file(gen_path: String) -> void:
-	var parsed := Identity.parse_header(_read_text(gen_path))
-	var body := str(parsed["body"]).replace(" " + Identity.GENERATED_SUPER_MARKER, "")
-	_write_text(gen_path, Identity.make_source(body, str(parsed["source_id"])))
 
 
 func test_bug1_raw_code_super_call_is_not_mistaken_for_generated_dispatch() -> void:
@@ -705,9 +713,6 @@ func test_bug1_raw_code_super_call_is_not_mistaken_for_generated_dispatch() -> v
 	])
 	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
 
-	# Simulate a generated file whose body starts with the developer's raw super call.
-	_rewrite_generated_body_without_marker(gen_path)
-
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
 	var loaded_source := str(target.get_script().get_source_code())
@@ -715,7 +720,7 @@ func test_bug1_raw_code_super_call_is_not_mistaken_for_generated_dispatch() -> v
 		loaded_source.contains("super._flowblocks_on_ready()  # keep-me"),
 		"Developer-authored super call must stay unchanged: %s" % loaded_source
 	)
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["RAW", "BLOCK"])
 	root.free()
 
@@ -750,7 +755,6 @@ func test_bug1_raw_code_with_generated_marker_text_is_not_modified() -> void:
 		}
 	])
 	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
-	_rewrite_generated_body_without_marker(gen_path)
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
@@ -759,7 +763,7 @@ func test_bug1_raw_code_with_generated_marker_text_is_not_modified() -> void:
 		loaded_source.contains(raw_super_line),
 		"Raw code that looks like a generated marker must stay unchanged: %s" % loaded_source
 	)
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["RAW", "BLOCK"])
 	root.free()
 
@@ -792,7 +796,6 @@ func test_bug1_raw_code_with_exact_generated_dispatch_is_not_modified() -> void:
 		}
 	])
 	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
-	_rewrite_generated_body_without_marker(gen_path)
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
@@ -803,10 +806,10 @@ func test_bug1_raw_code_with_exact_generated_dispatch_is_not_modified() -> void:
 	)
 	assert_eq(
 		loaded_source.count(exact_generated_call),
-		2,
-		"Generated dispatch and raw code must both be present: %s" % loaded_source
+		1,
+		"Raw occurrence must be preserved: %s" % loaded_source
 	)
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["BASE_HOOK", "BASE_HOOK", "RAW", "BLOCK"])
 	root.free()
 
@@ -842,8 +845,8 @@ func test_bug1_exact_generated_dispatch_collision_stays_stable_across_runtime_sy
 	var committed_source := _read_text(gen_path)
 	assert_eq(
 		committed_source.count(exact_generated_call),
-		2,
-		"Test setup: generated dispatch and raw code share the same line: %s" % committed_source
+		1,
+		"Test setup: raw occurrence exists: %s" % committed_source
 	)
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
@@ -851,8 +854,8 @@ func test_bug1_exact_generated_dispatch_collision_stays_stable_across_runtime_sy
 	var first_source := str(target.get_script().get_source_code())
 	assert_eq(
 		first_source.count(exact_generated_call),
-		2,
-		"First sync must keep one generated dispatch and one raw occurrence: %s" % first_source
+		1,
+		"First sync must keep the raw occurrence: %s" % first_source
 	)
 
 	var apply_res2: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
@@ -860,11 +863,11 @@ func test_bug1_exact_generated_dispatch_collision_stays_stable_across_runtime_sy
 	var second_source := str(target.get_script().get_source_code())
 	assert_eq(
 		second_source.count(exact_generated_call),
-		2,
-		"Second sync must not add another dispatch: %s" % second_source
+		1,
+		"Second sync must not duplicate the raw occurrence: %s" % second_source
 	)
 	target.set("log", [] as Array[String])
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["BASE_HOOK", "BASE_HOOK", "RAW", "BLOCK"])
 	root.free()
 
@@ -910,8 +913,8 @@ func test_bug1_multiple_raw_sequences_same_method_keep_generated_dispatch() -> v
 	var committed_source := _read_text(gen_path)
 	assert_eq(
 		committed_source.count(ready_dispatch),
-		3,
-		"Test setup: one generated dispatch and two raw occurrences must exist: %s" % committed_source
+		2,
+		"Test setup: two raw occurrences must exist: %s" % committed_source
 	)
 
 	var apply_res: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
@@ -919,8 +922,8 @@ func test_bug1_multiple_raw_sequences_same_method_keep_generated_dispatch() -> v
 	var first_source := str(target.get_script().get_source_code())
 	assert_eq(
 		first_source.count(ready_dispatch),
-		3,
-		"Sync must keep one generated dispatch and two raw occurrences: %s" % first_source
+		2,
+		"Sync must keep the two raw occurrences: %s" % first_source
 	)
 
 	var apply_res2: Dictionary = Applier.apply_runtime(block_code, SCENE_PATH, TEST_ROOT)
@@ -928,11 +931,11 @@ func test_bug1_multiple_raw_sequences_same_method_keep_generated_dispatch() -> v
 	var second_source := str(target.get_script().get_source_code())
 	assert_eq(
 		second_source.count(ready_dispatch),
-		3,
-		"Second sync must not add another dispatch: %s" % second_source
+		2,
+		"Second sync must not duplicate the raw occurrences: %s" % second_source
 	)
 	target.set("log", [] as Array[String])
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(
 		target.get("log"),
 		[
@@ -997,10 +1000,11 @@ func test_bug1_raw_super_call_does_not_suppress_generated_dispatch() -> void:
 		"Developer super call must remain unchanged: %s" % loaded_source
 	)
 	assert_true(
-		loaded_source.contains(Identity.generated_super_call("_flowblocks_on_ready", "")),
-		"Generated hook dispatch must be inserted: %s" % loaded_source
+		loaded_source.contains("has_method(\"_flowblocks_on_ready\")")
+		and loaded_source.contains("call(\"_flowblocks_on_ready\")"),
+		"Generated hook dispatch must be present: %s" % loaded_source
 	)
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(
 		target.get("log"),
 		["BASE_READY", "BASE_HOOK", "PARENT_HELPER", "RAW", "BLOCK"]
@@ -1051,15 +1055,19 @@ func test_bug1_generated_dispatch_updates_while_raw_super_call_stays() -> void:
 	assert_true(apply_res["ok"], str(apply_res.get("errors", [])))
 	var loaded_source := str(target.get_script().get_source_code())
 	assert_true(
-		loaded_source.contains("super._process(delta) %s" % Identity.GENERATED_SUPER_MARKER),
-		"Generated dispatch for _process must be added with its marker: %s" % loaded_source
+		loaded_source.contains("func _process_blocks(delta)"),
+		"Generated _process_blocks hook must be present: %s" % loaded_source
+	)
+	assert_false(
+		loaded_source.contains("super._process("),
+		"Generated v2 script must not wrap _process with a super call: %s" % loaded_source
 	)
 	assert_true(
 		loaded_source.contains("super._flowblocks_on_ready()  # keep-me"),
 		"Developer-authored super call must stay unchanged: %s" % loaded_source
 	)
-	target.call("_ready")
-	target.call("_process", 0.016)
+	_run_ready(target)
+	_run_process(target, 0.016)
 	assert_eq(target.get("log"), ["RAW", "BLOCK", "USER_PROC", "BLOCK_PROC"])
 	root.free()
 
@@ -1087,9 +1095,18 @@ func test_bug1_older_unmarked_generated_file_with_manual_edit_warns_and_stays() 
 	])
 	assert_true(_commit(block_code, block_script, ast, gen_path)["ok"])
 
-	# Simulate an older generated file without markers, then edit its lifecycle code.
-	_strip_markers_from_generated_file(gen_path)
-	var older_source := _read_text(gen_path)
+	# Simulate an older version-1 generated file without super markers, then edit
+	# its lifecycle code by hand (leaving the header hashes stale).
+	var parsed := Identity.parse_header(_read_text(gen_path))
+	var v1_body := (
+		"extends \"%s\"\n\n" % user_path
+		+ "func _ready() -> void:\n"
+		+ "\tsuper._ready()\n"
+		+ "\t_flowblocks_on_ready()\n\n"
+		+ "func _flowblocks_on_ready() -> void:\n"
+		+ "\tlog.append(\"BLOCK\")\n\n"
+	)
+	var older_source := Identity.make_source(v1_body, str(parsed["source_id"]), 1)
 	assert_false(older_source.contains(Identity.GENERATED_SUPER_MARKER))
 	assert_true(older_source.contains("super._ready()"))
 	var edited_source := older_source.replace(
@@ -1220,7 +1237,7 @@ func test_bug2_delete_restores_user_script_keeps_exports_and_undo_redo() -> void
 	assert_eq(str(target.get_script().resource_path), user_path)
 	assert_eq(target.get("hp"), 77)
 	assert_true(FileAccess.file_exists(gen_path), "Generated file must NOT be deleted")
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["USER:77"])
 
 	# Undo: generated script restored, hp kept, USER then BLOCK runs
@@ -1228,7 +1245,7 @@ func test_bug2_delete_restores_user_script_keeps_exports_and_undo_redo() -> void
 	assert_eq(str(target.get_script().resource_path), gen_path)
 	assert_eq(target.get("hp"), 77)
 	target.set("log", [] as Array[String])
-	target.call("_ready")
+	_run_ready(target)
 	assert_eq(target.get("log"), ["USER:77", "BLOCK"])
 
 	# Redo: user script restored again, hp kept
@@ -1260,12 +1277,12 @@ func test_bug2_delete_direct_mode_detaches_script_and_undo_redo() -> void:
 	assert_null(target.get_script(), "Direct mode should leave target with no script")
 	assert_true(FileAccess.file_exists(gen_path), "Generated file must NOT be deleted")
 	if target.has_method("_ready"):
-		target.call("_ready")
+		_run_ready(target)
 	assert_false(target.has_meta("ran_block"))
 
 	undo_redo.undo()
 	assert_eq(str(target.get_script().resource_path), gen_path)
-	target.call("_ready")
+	_run_ready(target)
 	assert_true(target.get_meta("ran_block", false))
 
 	undo_redo.redo()

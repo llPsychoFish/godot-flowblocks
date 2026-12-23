@@ -16,11 +16,31 @@ static func find_collisions(context, block_script, generation_result) -> Array:
 	var custom_methods: Dictionary = generated["custom_methods"]
 	var handled_base_names := {}
 	var seen := {}
+	var raw_format_version = generation_result.get("format_version")
+	var format_version := int(raw_format_version) if raw_format_version != null else 2
 	var signal_hooks = generation_result.get("signal_hooks")
 	var user_signal_hook_names := {}
 	if signal_hooks is Dictionary:
 		for signal_name in signal_hooks:
 			user_signal_hook_names["_flowblocks_on_%s" % str(signal_name)] = true
+	var allowed_base_hook_names := user_signal_hook_names.duplicate()
+	if format_version >= 2:
+		for lifecycle_hook in [
+			"_flowblocks_on_ready",
+			"_flowblocks_on_process",
+			"_flowblocks_on_physics_process",
+		]:
+			allowed_base_hook_names[lifecycle_hook] = true
+		var context_signatures = context.get("signal_signatures")
+		if context_signatures is Dictionary:
+			for signal_name in context_signatures:
+				allowed_base_hook_names["_flowblocks_on_%s" % str(signal_name)] = true
+		var base_signals: Dictionary = base["signals"]
+		for signal_name in base_signals:
+			allowed_base_hook_names["_flowblocks_on_%s" % str(signal_name)] = true
+	else:
+		for hook_name in hooks:
+			allowed_base_hook_names[str(hook_name)] = true
 	var managed_bridge_state := _collect_managed_bridge_state(context, block_script)
 	var managed_bridge_names: Dictionary = managed_bridge_state.get("names", {})
 	var managed_bridge_validation: Dictionary = managed_bridge_state.get("validation", {})
@@ -123,7 +143,7 @@ static func find_collisions(context, block_script, generation_result) -> Array:
 
 	for hook_name in hooks:
 		var name := str(hook_name)
-		if base["methods"].has(name):
+		if format_version < 2 and base["methods"].has(name):
 			continue
 		var collision := _find_base_member(base, name)
 		if not collision.is_empty():
@@ -151,7 +171,7 @@ static func find_collisions(context, block_script, generation_result) -> Array:
 				continue
 			if kind == "methods" and managed_bridge_names.has(name):
 				continue
-			if kind == "methods" and (hooks.has(name) or user_signal_hook_names.has(name)):
+			if kind == "methods" and allowed_base_hook_names.has(name):
 				continue
 			if kind == "methods" and name.begins_with(BridgeGenerator.BRIDGE_PREFIX):
 				_add_error(
@@ -415,12 +435,17 @@ static func _collect_generated_members(block_script, generation_result) -> Dicti
 			if not name.is_empty():
 				declared_methods[name] = true
 
+	var raw_format_version = generation_result.get("format_version")
+	var format_version := int(raw_format_version) if raw_format_version != null else 2
 	var hooks := {}
-	for hook_name in [
+	var hook_names: Array = [
 		"_flowblocks_on_ready",
 		"_flowblocks_on_process",
 		"_flowblocks_on_physics_process",
-	]:
+	]
+	if format_version >= 2:
+		hook_names = ["_ready_blocks", "_process_blocks", "_physics_process_blocks"]
+	for hook_name in hook_names:
 		if declared_methods.has(hook_name):
 			hooks[hook_name] = true
 	var signal_hooks = generation_result.get("signal_hooks")

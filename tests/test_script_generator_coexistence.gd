@@ -87,16 +87,34 @@ func test_direct_lifecycle_uses_hooks_without_init_or_super() -> void:
 	assert_true(parsed["header_hash_matches"])
 	assert_true(result.source.contains("extends Node2D\n"))
 	assert_false(result.source.contains("func _init("))
-	assert_true(result.source.contains("func _ready() -> void:\n\t_flowblocks_on_ready()\n"))
-	assert_false(result.source.contains("super._ready()"))
-	assert_true(result.source.contains("func _process(delta) -> void:\n\t_flowblocks_on_process(delta)\n"))
-	assert_false(result.source.contains("super._process("))
-	assert_true(result.source.contains("func _physics_process(delta) -> void:\n\t_flowblocks_on_physics_process(delta)\n"))
-	assert_false(result.source.contains("super._physics_process("))
-	assert_true(result.source.contains("func _flowblocks_on_ready() -> void:\n\tprint('Ready')\n"))
-	assert_true(result.source.contains("func _flowblocks_on_process(delta) -> void:\n\tprint('Process')\n"))
-	assert_true(result.source.contains("func _flowblocks_on_physics_process(delta) -> void:\n\tprint('Physics')\n"))
-	assert_eq(result.lifecycle_wrappers, ["_ready", "_process", "_physics_process"])
+	assert_false(result.source.contains("super."))
+	assert_false(result.source.contains("func _ready("))
+	assert_false(result.source.contains("func _process("))
+	assert_false(result.source.contains("func _physics_process("))
+	assert_true(result.source.contains(
+		"func _ready_blocks() -> void:\n"
+		+ "\tif has_method(\"_flowblocks_on_ready\"):\n"
+		+ "\t\tcall(\"_flowblocks_on_ready\")\n"
+		+ "\tprint('Ready')\n"
+	))
+	assert_true(result.source.contains(
+		"func _process_blocks(delta) -> void:\n"
+		+ "\tif has_method(\"_flowblocks_on_process\"):\n"
+		+ "\t\tcall(\"_flowblocks_on_process\", delta)\n"
+		+ "\tprint('Process')\n"
+	))
+	assert_true(result.source.contains(
+		"func _physics_process_blocks(delta) -> void:\n"
+		+ "\tif has_method(\"_flowblocks_on_physics_process\"):\n"
+		+ "\t\tcall(\"_flowblocks_on_physics_process\", delta)\n"
+		+ "\tprint('Physics')\n"
+	))
+	assert_false(result.source.contains("func _flowblocks_on_ready()"))
+	assert_false(result.source.contains("func _flowblocks_on_process("))
+	assert_false(result.source.contains("func _flowblocks_on_physics_process("))
+	assert_eq(result.lifecycle_wrappers, [])
+	assert_eq(parsed["version"], Identity.FORMAT_VERSION)
+	assert_eq(result.format_version, Identity.FORMAT_VERSION)
 
 
 func test_base_super_calls_and_signal_connections() -> void:
@@ -122,12 +140,15 @@ func test_base_super_calls_and_signal_connections() -> void:
 	assert_true(not result.has_errors(), str(result.errors))
 	assert_false(result.source.contains("func _init("))
 	assert_true(result.source.contains("extends \"res://user.gd\"\n"))
-	var marker := Identity.GENERATED_SUPER_MARKER
+	assert_false(result.source.contains("super."))
 	assert_true(result.source.contains(
-		("func _ready() -> void:\n\tsuper._ready() %s\n\t_flowblocks_connect_signals()\n\t_flowblocks_on_ready()\n" % marker)
+		"func _ready_blocks() -> void:\n"
+		+ "\tif has_method(\"_flowblocks_on_ready\"):\n"
+		+ "\t\tcall(\"_flowblocks_on_ready\")\n"
+		+ "\tprint('Ready')\n"
 	))
 	assert_true(result.source.contains(
-		("func _flowblocks_on_ready() -> void:\n\tsuper._flowblocks_on_ready() %s\n\tprint('Ready')\n" % marker)
+		"func _flowblocks_connect_signals() -> void:\n"
 	))
 	assert_true(result.source.contains(
 		"func _body_entered_blocks(body: Node2D) -> void:\n\tif has_method(\"_flowblocks_on_body_entered\"):\n\t\tcall(\"_flowblocks_on_body_entered\", body)\n\tprint('Body')\n"
@@ -165,7 +186,7 @@ func test_multiple_entries_for_one_event_combine() -> void:
 	)
 	var result = ScriptGenerator.generate_coexistence_script(list, _block_script(), context)
 	assert_true(not result.has_errors(), str(result.errors))
-	assert_eq(result.source.count("func _flowblocks_on_ready()"), 1)
+	assert_eq(result.source.count("func _ready_blocks()"), 1)
 	assert_eq(result.source.count("func _ping_blocks("), 1)
 	assert_eq(result.source.count("connect(\"ping\""), 1)
 	assert_lt(result.source.find("print('First')"), result.source.find("print('Second')"))
@@ -308,8 +329,8 @@ func test_generated_signal_connection_guards_reentry_delivery() -> void:
 	)
 	assert_not_null(generated_script)
 	var node = generated_script.new()
-	node.call("_ready")
-	node.call("_ready")
+	node.call("_flowblocks_connect_signals")
+	node.call("_flowblocks_connect_signals")
 	node.emit_signal("ping", 5)
 	assert_eq(node.get("hits"), [105])
 	assert_eq(node.get_signal_connection_list("ping").size(), 1)
@@ -317,3 +338,36 @@ func test_generated_signal_connection_guards_reentry_delivery() -> void:
 	for path in [base_path, generated_path, base_path + ".uid", generated_path + ".uid"]:
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func test_explicit_v1_generation_keeps_legacy_wrappers_and_super() -> void:
+	var ready_def := _entry_definition(&"ready", "func _ready():")
+	var list := _ast_list([_print_ast(ready_def, "Ready")])
+	var context := ScriptGenerationContext.new(
+		"res://user.gd", true, ["_ready", "_flowblocks_on_ready"], {}, "res://scene.tscn::Player"
+	)
+	var result = ScriptGenerator.generate_coexistence_script(
+		list, _block_script(), context, 1
+	)
+	assert_true(not result.has_errors(), str(result.errors))
+	var parsed: Dictionary = Identity.parse_header(result.source)
+	assert_true(parsed["valid"])
+	assert_eq(parsed["version"], 1)
+	assert_eq(result.format_version, 1)
+	assert_true(result.source.contains("super._ready()"))
+	assert_true(result.source.contains("func _flowblocks_on_ready() -> void:\n\tsuper._flowblocks_on_ready()"))
+	assert_eq(result.lifecycle_wrappers, ["_ready"])
+
+
+func test_adopted_base_generation_auto_selects_v1() -> void:
+	var ready_def := _entry_definition(&"ready", "func _ready():")
+	var list := _ast_list([_print_ast(ready_def, "Ready")])
+	var base_path := "user://generated/player_blocks_adopted_base.gd"
+	var context := ScriptGenerationContext.new(
+		base_path, true, ["_ready"], {}, "res://scene.tscn::Player"
+	)
+	var result = ScriptGenerator.generate_coexistence_script(list, _block_script(), context)
+	assert_true(not result.has_errors(), str(result.errors))
+	var parsed: Dictionary = Identity.parse_header(result.source)
+	assert_eq(parsed["version"], 1)
+	assert_true(result.source.contains("super._ready()"))

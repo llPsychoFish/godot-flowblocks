@@ -66,6 +66,36 @@ func test_make_source_round_trip() -> void:
 	assert_true(not Identity.is_modified(source))
 
 
+func test_format_version_is_two_and_v1_remains_supported() -> void:
+	assert_eq(Identity.FORMAT_VERSION, 2)
+	var body := "extends Node\n\nfunc _ready_blocks() -> void:\n\tpass\n"
+	var source_id := "res://scene.tscn::Player"
+	var v2_source := Identity.make_source(body, source_id)
+	assert_true(v2_source.begins_with("# @flowblocks-generated v2\n"))
+	var v2_parsed: Dictionary = Identity.parse_header(v2_source)
+	assert_true(v2_parsed["valid"])
+	assert_true(v2_parsed["supported"])
+	assert_eq(v2_parsed["version"], 2)
+
+	var v1_source := Identity.make_source(body, source_id, 1)
+	assert_true(v1_source.begins_with("# @flowblocks-generated v1\n"))
+	var v1_parsed: Dictionary = Identity.parse_header(v1_source)
+	assert_true(v1_parsed["is_generated"])
+	assert_true(v1_parsed["valid"])
+	assert_true(v1_parsed["supported"])
+	assert_eq(v1_parsed["version"], 1)
+	assert_true(v1_parsed["body_hash_matches"])
+	assert_true(v1_parsed["header_hash_matches"])
+	assert_true(not Identity.is_modified(v1_source))
+
+	var v3_source := Identity.make_source(body, source_id, 3)
+	var v3_parsed: Dictionary = Identity.parse_header(v3_source)
+	assert_true(v3_parsed["is_generated"])
+	assert_false(v3_parsed["valid"])
+	assert_false(v3_parsed["supported"])
+	assert_eq(v3_parsed["version"], 3)
+
+
 func test_handwritten_source_is_not_generated() -> void:
 	var source := "extends Node\n\nfunc _ready():\n\tpass\n"
 	assert_true(not Identity.is_generated_source(source))

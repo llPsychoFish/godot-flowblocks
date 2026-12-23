@@ -50,16 +50,16 @@ func _single_function_compare(
 	script_body: Array,
 	visual_body: Array,
 ) -> Dictionary:
-	var baseline_source := _function_source("_flowblocks_on_ready", baseline_body)
-	var script_source := _function_source("_flowblocks_on_ready", script_body)
-	var visual_source := _function_source("_flowblocks_on_ready", visual_body)
-	var block_script := _make_block_script_with_baselines(baseline_source, [], ["_flowblocks_on_ready"])
+	var baseline_source := _function_source("_ready_blocks", baseline_body)
+	var script_source := _function_source("_ready_blocks", script_body)
+	var visual_source := _function_source("_ready_blocks", visual_body)
+	var block_script := _make_block_script_with_baselines(baseline_source, [], ["_ready_blocks"])
 	return ScriptSyncCompare.compare(
 		script_source,
 		visual_source,
 		block_script,
 		[],
-		["_flowblocks_on_ready"],
+		["_ready_blocks"],
 	)
 
 
@@ -109,10 +109,10 @@ func test_all_five_basic_classifications() -> void:
 			test_case["visual"],
 		)
 		assert_true(result["ok"], str(test_case["name"]))
-		var entry: Dictionary = result["functions"]["_flowblocks_on_ready"]
+		var entry: Dictionary = result["functions"]["_ready_blocks"]
 		assert_eq(entry["classification"], test_case["expected"], str(test_case["name"]))
-		assert_eq(entry["function_name"], "_flowblocks_on_ready")
-		assert_eq(entry["section_id"], "hook:_flowblocks_on_ready")
+		assert_eq(entry["function_name"], "_ready_blocks")
+		assert_eq(entry["section_id"], "hook:_ready_blocks")
 		assert_true(entry["present_in_baseline"])
 		assert_true(entry["present_in_script"])
 		assert_true(entry["present_in_visual"])
@@ -125,7 +125,7 @@ func test_all_five_basic_classifications() -> void:
 
 func test_multiple_functions_with_mixed_classifications() -> void:
 	var baseline_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("keep_me", ["print('base')"]),
 		_function_source("script_change", ["print('base')"]),
 		_function_source("visual_change", ["print('base')"]),
@@ -133,7 +133,7 @@ func test_multiple_functions_with_mixed_classifications() -> void:
 		_function_source("clash", ["print('base')"]),
 	])
 	var script_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("keep_me", ["print('base')"]),
 		_function_source("script_change", ["print('script')"]),
 		_function_source("visual_change", ["print('base')"]),
@@ -141,7 +141,7 @@ func test_multiple_functions_with_mixed_classifications() -> void:
 		_function_source("clash", ["print('script')"]),
 	])
 	var visual_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("keep_me", ["print('base')"]),
 		_function_source("script_change", ["print('base')"]),
 		_function_source("visual_change", ["print('visual')"]),
@@ -150,15 +150,15 @@ func test_multiple_functions_with_mixed_classifications() -> void:
 	])
 	var method_names := ["keep_me", "script_change", "visual_change", "both_same", "clash"]
 	var block_script := _make_block_script_with_baselines(
-		baseline_source, method_names, ["_flowblocks_on_ready"]
+		baseline_source, method_names, ["_ready_blocks"]
 	)
 	var result := ScriptSyncCompare.compare(
-		script_source, visual_source, block_script, method_names, ["_flowblocks_on_ready"]
+		script_source, visual_source, block_script, method_names, ["_ready_blocks"]
 	)
 	assert_true(result["ok"])
 	var functions: Dictionary = result["functions"]
 	assert_eq(functions.size(), 6)
-	assert_eq(functions["_flowblocks_on_ready"]["classification"], ScriptSyncCompare.CLASS_UNCHANGED)
+	assert_eq(functions["_ready_blocks"]["classification"], ScriptSyncCompare.CLASS_UNCHANGED)
 	assert_eq(functions["keep_me"]["classification"], ScriptSyncCompare.CLASS_UNCHANGED)
 	assert_eq(functions["script_change"]["classification"], ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED)
 	assert_eq(functions["visual_change"]["classification"], ScriptSyncCompare.CLASS_VISUAL_ONLY_CHANGED)
@@ -174,17 +174,17 @@ func test_multiple_functions_with_mixed_classifications() -> void:
 
 func test_new_functions_and_unmanaged_functions_are_classified_safely() -> void:
 	var baseline_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 	])
 	var script_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("new_script", ["print('script')"]),
 		_function_source("new_same", ["print('same')"]),
 		_function_source("new_clash", ["print('script')"]),
 		_function_source("unmanaged_helper", ["print('script helper')"]),
 	])
 	var visual_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("new_visual", ["print('visual')"]),
 		_function_source("new_same", ["print('same')"]),
 		_function_source("new_clash", ["print('visual')"]),
@@ -192,10 +192,10 @@ func test_new_functions_and_unmanaged_functions_are_classified_safely() -> void:
 	])
 	var method_names := ["new_script", "new_visual", "new_same", "new_clash"]
 	var block_script := _make_block_script_with_baselines(
-		baseline_source, method_names, ["_flowblocks_on_ready"]
+		baseline_source, method_names, ["_ready_blocks"]
 	)
 	var result := ScriptSyncCompare.compare(
-		script_source, visual_source, block_script, method_names, ["_flowblocks_on_ready"]
+		script_source, visual_source, block_script, method_names, ["_ready_blocks"]
 	)
 	assert_true(result["ok"])
 	var functions: Dictionary = result["functions"]
@@ -217,7 +217,7 @@ func test_new_functions_and_unmanaged_functions_are_classified_safely() -> void:
 
 func test_removed_functions_and_remove_modify_collisions() -> void:
 	var baseline_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("gone_both", ["print('base')"]),
 		_function_source("gone_script", ["print('base')"]),
 		_function_source("gone_visual", ["print('base')"]),
@@ -225,12 +225,12 @@ func test_removed_functions_and_remove_modify_collisions() -> void:
 		_function_source("gone_visual_script_edited", ["print('base')"]),
 	])
 	var script_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("gone_visual", ["print('base')"]),
 		_function_source("gone_visual_script_edited", ["print('script edited')"]),
 	])
 	var visual_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("gone_script", ["print('base')"]),
 		_function_source("gone_script_visual_edited", ["print('visual edited')"]),
 	])
@@ -242,10 +242,10 @@ func test_removed_functions_and_remove_modify_collisions() -> void:
 		"gone_visual_script_edited",
 	]
 	var block_script := _make_block_script_with_baselines(
-		baseline_source, method_names, ["_flowblocks_on_ready"]
+		baseline_source, method_names, ["_ready_blocks"]
 	)
 	var result := ScriptSyncCompare.compare(
-		script_source, visual_source, block_script, method_names, ["_flowblocks_on_ready"]
+		script_source, visual_source, block_script, method_names, ["_ready_blocks"]
 	)
 	assert_true(result["ok"])
 	var functions: Dictionary = result["functions"]
@@ -283,81 +283,81 @@ func test_removed_functions_and_remove_modify_collisions() -> void:
 
 
 func test_missing_and_stale_baselines_are_reported() -> void:
-	var baseline_source := _function_source("_flowblocks_on_ready", ["print('base')"])
+	var baseline_source := _function_source("_ready_blocks", ["print('base')"])
 	var block_script := _make_block_script_with_baselines(
-		baseline_source, [], ["_flowblocks_on_ready"]
+		baseline_source, [], ["_ready_blocks"]
 	)
 	var stale_detected := false
 	for baseline in block_script.managed_function_baselines:
-		if str(baseline.function_name) == "_flowblocks_on_ready":
+		if str(baseline.function_name) == "_ready_blocks":
 			baseline.body_hash = "stale-hash"
 			stale_detected = true
 	assert_true(stale_detected)
 
-	var same_source := _function_source("_flowblocks_on_ready", ["print('base')"])
+	var same_source := _function_source("_ready_blocks", ["print('base')"])
 	var stale_result := ScriptSyncCompare.compare(
-		same_source, same_source, block_script, [], ["_flowblocks_on_ready"]
+		same_source, same_source, block_script, [], ["_ready_blocks"]
 	)
-	var stale_entry: Dictionary = stale_result["functions"]["_flowblocks_on_ready"]
+	var stale_entry: Dictionary = stale_result["functions"]["_ready_blocks"]
 	assert_eq(stale_entry["classification"], ScriptSyncCompare.CLASS_UNCHANGED)
 	assert_true(_diagnostic_codes(stale_entry).has("baseline_stale"))
 
 	# A stale baseline must not hide a real conflict.
-	var script_source := _function_source("_flowblocks_on_ready", ["print('script')"])
-	var visual_source := _function_source("_flowblocks_on_ready", ["print('visual')"])
+	var script_source := _function_source("_ready_blocks", ["print('script')"])
+	var visual_source := _function_source("_ready_blocks", ["print('visual')"])
 	var conflict_result := ScriptSyncCompare.compare(
-		script_source, visual_source, block_script, [], ["_flowblocks_on_ready"]
+		script_source, visual_source, block_script, [], ["_ready_blocks"]
 	)
-	var conflict_entry: Dictionary = conflict_result["functions"]["_flowblocks_on_ready"]
+	var conflict_entry: Dictionary = conflict_result["functions"]["_ready_blocks"]
 	assert_eq(conflict_entry["classification"], ScriptSyncCompare.CLASS_CONFLICT)
 	assert_true(_diagnostic_codes(conflict_entry).has("baseline_stale"))
 
 	# No baseline: compare the two sides directly and report the missing baseline.
 	var empty_block_script := BlockScriptSerialization.new()
 	var missing_result := ScriptSyncCompare.compare(
-		same_source, same_source, empty_block_script, [], ["_flowblocks_on_ready"]
+		same_source, same_source, empty_block_script, [], ["_ready_blocks"]
 	)
-	var missing_entry: Dictionary = missing_result["functions"]["_flowblocks_on_ready"]
+	var missing_entry: Dictionary = missing_result["functions"]["_ready_blocks"]
 	assert_eq(missing_entry["classification"], ScriptSyncCompare.CLASS_CONVERGED)
 	assert_true(_diagnostic_codes(missing_entry).has("baseline_missing"))
 
 
 func test_canonicalization_ignores_trailing_newlines_but_detects_real_changes() -> void:
-	var baseline_source := _function_source("_flowblocks_on_ready", ["print('base')"])
+	var baseline_source := _function_source("_ready_blocks", ["print('base')"])
 	var block_script := _make_block_script_with_baselines(
-		baseline_source, [], ["_flowblocks_on_ready"]
+		baseline_source, [], ["_ready_blocks"]
 	)
 	var crlf_script := (
-		"func _flowblocks_on_ready() -> void:\r\n"
+		"func _ready_blocks() -> void:\r\n"
 		+ "\tprint('base')\r\n\r\n\r\n"
 	)
-	var extra_newline_visual := "func _flowblocks_on_ready() -> void:\n\tprint('base')\n\n"
+	var extra_newline_visual := "func _ready_blocks() -> void:\n\tprint('base')\n\n"
 	var result := ScriptSyncCompare.compare(
-		crlf_script, extra_newline_visual, block_script, [], ["_flowblocks_on_ready"]
+		crlf_script, extra_newline_visual, block_script, [], ["_ready_blocks"]
 	)
-	var entry: Dictionary = result["functions"]["_flowblocks_on_ready"]
+	var entry: Dictionary = result["functions"]["_ready_blocks"]
 	assert_eq(entry["classification"], ScriptSyncCompare.CLASS_UNCHANGED)
 	assert_eq(entry["baseline_hash"], entry["script_hash"])
 	assert_eq(entry["baseline_hash"], entry["visual_hash"])
 
 	# A meaningful interior change is still a change.
-	var changed_script := "func _flowblocks_on_ready() -> void:\n\tprint('base')\n\tprint('extra')\n"
+	var changed_script := "func _ready_blocks() -> void:\n\tprint('base')\n\tprint('extra')\n"
 	var changed_result := ScriptSyncCompare.compare(
-		changed_script, baseline_source, block_script, [], ["_flowblocks_on_ready"]
+		changed_script, baseline_source, block_script, [], ["_ready_blocks"]
 	)
 	assert_eq(
-		changed_result["functions"]["_flowblocks_on_ready"]["classification"],
+		changed_result["functions"]["_ready_blocks"]["classification"],
 		ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED
 	)
 
 	# The same change on both sides converges even with different line endings.
-	var converged_script := "func _flowblocks_on_ready() -> void:\n\tprint('same')\n"
-	var converged_visual := "func _flowblocks_on_ready() -> void:\r\n\tprint('same')\r\n\r\n"
+	var converged_script := "func _ready_blocks() -> void:\n\tprint('same')\n"
+	var converged_visual := "func _ready_blocks() -> void:\r\n\tprint('same')\r\n\r\n"
 	var converged_result := ScriptSyncCompare.compare(
-		converged_script, converged_visual, block_script, [], ["_flowblocks_on_ready"]
+		converged_script, converged_visual, block_script, [], ["_ready_blocks"]
 	)
 	assert_eq(
-		converged_result["functions"]["_flowblocks_on_ready"]["classification"],
+		converged_result["functions"]["_ready_blocks"]["classification"],
 		ScriptSyncCompare.CLASS_CONVERGED
 	)
 
@@ -429,7 +429,7 @@ func test_comparison_with_workspace_is_read_only() -> void:
 	block_script.generated_base_script_path = "res://base.gd"
 	block_script.version = 1
 	block_script.managed_function_baselines = ScriptSyncChangeDetector.extract_baselines(
-		baseline_source, [], ["_flowblocks_on_ready"]
+		baseline_source, [], ["_ready_blocks"]
 	)
 	block_script.preserved_regions = [
 		PreservedCodeRegion.new("# kept comment\n", "extends", "", 0),
@@ -474,15 +474,15 @@ func test_comparison_with_workspace_is_read_only() -> void:
 
 	var script_source := (
 		"extends Node2D\n\n"
-		+ "func _flowblocks_on_ready() -> void:\n"
+		+ "func _ready_blocks() -> void:\n"
 		+ "\tprint('Script')\n"
 	)
 	var result := ScriptSyncCompare.compare_with_workspace(
-		script_source, block_script, context, [], ["_flowblocks_on_ready"]
+		script_source, block_script, context, [], ["_ready_blocks"]
 	)
 	assert_true(result["ok"], str(result.get("errors", [])))
 	assert_eq(
-		result["functions"]["_flowblocks_on_ready"]["classification"],
+		result["functions"]["_ready_blocks"]["classification"],
 		ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED
 	)
 
@@ -529,7 +529,7 @@ func test_comparison_with_workspace_is_read_only() -> void:
 
 func test_repeated_comparison_is_deterministic() -> void:
 	var baseline_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("keep_me", ["print('base')"]),
 		_function_source("script_change", ["print('base')"]),
 		_function_source("both_same", ["print('base')"]),
@@ -538,7 +538,7 @@ func test_repeated_comparison_is_deterministic() -> void:
 		_function_source("gone_script", ["print('base')"]),
 	])
 	var script_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("keep_me", ["print('base')"]),
 		_function_source("script_change", ["print('script')"]),
 		_function_source("both_same", ["print('same')"]),
@@ -547,7 +547,7 @@ func test_repeated_comparison_is_deterministic() -> void:
 		_function_source("new_script", ["print('new')"]),
 	])
 	var visual_source := _script_source([
-		_function_source("_flowblocks_on_ready", ["print('ready')"]),
+		_function_source("_ready_blocks", ["print('ready')"]),
 		_function_source("keep_me", ["print('base')"]),
 		_function_source("script_change", ["print('base')"]),
 		_function_source("both_same", ["print('same')"]),
@@ -566,13 +566,13 @@ func test_repeated_comparison_is_deterministic() -> void:
 		"new_visual",
 	]
 	var block_script := _make_block_script_with_baselines(
-		baseline_source, method_names, ["_flowblocks_on_ready"]
+		baseline_source, method_names, ["_ready_blocks"]
 	)
 	var first := ScriptSyncCompare.compare(
-		script_source, visual_source, block_script, method_names, ["_flowblocks_on_ready"]
+		script_source, visual_source, block_script, method_names, ["_ready_blocks"]
 	)
 	var second := ScriptSyncCompare.compare(
-		script_source, visual_source, block_script, method_names, ["_flowblocks_on_ready"]
+		script_source, visual_source, block_script, method_names, ["_ready_blocks"]
 	)
 	assert_true(first["ok"])
 	assert_eq(first["function_order"], second["function_order"])
@@ -590,11 +590,11 @@ func test_visual_source_generation_error_returns_error_without_comparison() -> v
 	# Missing extends target makes coexistence generation fail.
 	var bad_context := ScriptGenerationContext.new("", false, [], {}, source_id)
 	var result := ScriptSyncCompare.compare_with_workspace(
-		"func _flowblocks_on_ready() -> void:\n\tpass\n",
+		"func _ready_blocks() -> void:\n\tpass\n",
 		block_script,
 		bad_context,
 		[],
-		["_flowblocks_on_ready"],
+		["_ready_blocks"],
 	)
 	assert_false(result["ok"])
 	assert_true(result["functions"].is_empty())

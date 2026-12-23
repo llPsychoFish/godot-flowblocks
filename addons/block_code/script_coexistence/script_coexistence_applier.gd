@@ -1269,7 +1269,7 @@ static func _sync_super_calls_in_generated_source(
 	if not changed:
 		return source
 	var new_body := "\n".join(out_lines)
-	return Identity.make_source(new_body, source_id)
+	return Identity.make_source(new_body, source_id, int(parsed.get("version", Identity.FORMAT_VERSION)))
 
 
 static func _is_generated_super_for(stripped_line: String, method_name: String) -> bool:

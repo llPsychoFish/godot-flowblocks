@@ -101,7 +101,7 @@ func _make_fixture(
 	block_script.generated_script_body_hash = str(parsed["body_hash"])
 	var managed_names: Array = ["custom_action"] if with_custom_method else []
 	block_script.managed_function_baselines = ScriptSyncChangeDetector.extract_baselines(
-		baseline_source, managed_names, ["_flowblocks_on_ready"]
+		baseline_source, managed_names, ["_ready_blocks"]
 	)
 
 	if not visual_after_baseline.is_empty() or not custom_after_baseline.is_empty():
@@ -139,7 +139,7 @@ func test_prepare_sync_no_changes() -> void:
 	assert_eq(result["source_origin"], "file")
 	assert_eq(result["source_path"], GENERATED_PATH)
 	assert_eq(
-		result["comparison"]["functions"]["_flowblocks_on_ready"]["classification"],
+		result["comparison"]["functions"]["_ready_blocks"]["classification"],
 		ScriptSyncCompare.CLASS_UNCHANGED
 	)
 	_free_fixture(fixture)
@@ -168,7 +168,7 @@ func test_prepare_sync_ready_for_import_is_read_only() -> void:
 	assert_eq(result["status"], ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT)
 	assert_eq(result["source"], script_source)
 	assert_eq(
-		result["comparison"]["functions"]["_flowblocks_on_ready"]["classification"],
+		result["comparison"]["functions"]["_ready_blocks"]["classification"],
 		ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED
 	)
 
@@ -196,7 +196,7 @@ func test_prepare_sync_conflict_requires_review() -> void:
 	assert_true(result["ok"], str(result.get("errors", [])))
 	assert_eq(result["status"], ScriptSyncWorkflow.STATUS_REQUIRES_REVIEW)
 	assert_eq(
-		result["comparison"]["functions"]["_flowblocks_on_ready"]["classification"],
+		result["comparison"]["functions"]["_ready_blocks"]["classification"],
 		ScriptSyncCompare.CLASS_CONFLICT
 	)
 	assert_true(result["comparison"]["summary"]["has_conflicts"])
@@ -211,7 +211,7 @@ func test_prepare_sync_visual_only_changes() -> void:
 	assert_true(result["ok"], str(result.get("errors", [])))
 	assert_eq(result["status"], ScriptSyncWorkflow.STATUS_VISUAL_ONLY_CHANGES)
 	assert_eq(
-		result["comparison"]["functions"]["_flowblocks_on_ready"]["classification"],
+		result["comparison"]["functions"]["_ready_blocks"]["classification"],
 		ScriptSyncCompare.CLASS_VISUAL_ONLY_CHANGED
 	)
 	_free_fixture(fixture)
@@ -228,7 +228,7 @@ func test_prepare_sync_already_aligned_when_both_sides_changed_equally() -> void
 	assert_true(result["ok"], str(result.get("errors", [])))
 	assert_eq(result["status"], ScriptSyncWorkflow.STATUS_ALREADY_ALIGNED)
 	assert_eq(
-		result["comparison"]["functions"]["_flowblocks_on_ready"]["classification"],
+		result["comparison"]["functions"]["_ready_blocks"]["classification"],
 		ScriptSyncCompare.CLASS_CONVERGED
 	)
 	_free_fixture(fixture)
@@ -250,7 +250,7 @@ func test_prepare_sync_mixed_ready_and_conflict_requires_review() -> void:
 	assert_true(result["ok"], str(result.get("errors", [])))
 	var functions: Dictionary = result["comparison"]["functions"]
 	assert_eq(functions.size(), 2)
-	assert_eq(functions["_flowblocks_on_ready"]["classification"], ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED)
+	assert_eq(functions["_ready_blocks"]["classification"], ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED)
 	assert_eq(functions["custom_action"]["classification"], ScriptSyncCompare.CLASS_CONFLICT)
 	assert_eq(result["status"], ScriptSyncWorkflow.STATUS_REQUIRES_REVIEW)
 	assert_true(result["comparison"]["summary"]["has_conflicts"])
