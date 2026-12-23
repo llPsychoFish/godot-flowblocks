@@ -49,6 +49,10 @@ const ERROR_ORIGINAL_CHANGED := "original_changed"
 const ERROR_ADOPTED_BASE_READ_FAILED := "adopted_base_read_failed"
 const ERROR_ADOPTED_BASE_CHANGED := "adopted_base_changed"
 const ERROR_ADOPTED_BASE_INVALID := "adopted_base_invalid"
+const ERROR_ADOPTED_BASE_LIVE_SOURCE_MISMATCH := "adopted_base_live_source_mismatch"
+const ERROR_GENERATED_READ_FAILED := "generated_read_failed"
+const ERROR_GENERATED_HEADER_INVALID := "generated_header_invalid"
+const ERROR_GENERATED_LIVE_SOURCE_MISMATCH := "generated_live_source_mismatch"
 const ERROR_GENERATED_MISMATCH := "generated_mismatch"
 const ERROR_OWNERSHIP_CHAIN_MISMATCH := "ownership_chain_mismatch"
 const ERROR_SOURCE_COVERAGE_INCOMPLETE := "source_coverage_incomplete"
@@ -250,7 +254,7 @@ static func plan(
 	if not bool(generated_read.get("ok", false)):
 		return _fail_result(
 			result,
-			ERROR_GENERATED_MISMATCH,
+			ERROR_GENERATED_READ_FAILED,
 			str(generated_read.get("error", "The generated ownership script could not be read."))
 		)
 	var generated_encoding := Store.validate_utf8_bytes(generated_read.get("bytes", PackedByteArray()))
@@ -268,13 +272,20 @@ static func plan(
 		or not bool(generated_header.get("valid", false))
 		or not bool(generated_header.get("supported", false))
 		or str(generated_header.get("source_id", "")) != source_id
-		or not bool(generated_header.get("body_hash_matches", false))
+	):
+		return _fail_result(
+			result,
+			ERROR_GENERATED_HEADER_INVALID,
+			"The generated ownership script header is invalid or does not match adoption provenance."
+		)
+	if (
+		not bool(generated_header.get("body_hash_matches", false))
 		or not bool(generated_header.get("header_hash_matches", false))
 	):
 		return _fail_result(
 			result,
 			ERROR_GENERATED_MISMATCH,
-			"The generated ownership script header is invalid or does not match adoption provenance."
+			"The generated ownership script body or header hash does not match its header metadata."
 		)
 	var metadata_generated_source := str(block_script.get("generated_script"))
 	if not metadata_generated_source.is_empty() and metadata_generated_source != generated_source:
@@ -300,12 +311,17 @@ static func plan(
 		)
 
 	var chain_check := _validate_ownership_chain(
-		target, generated_path, base_path, source_id
+		target,
+		generated_path,
+		base_path,
+		source_id,
+		generated_source,
+		base_source
 	)
 	if not bool(chain_check.get("ok", false)):
 		return _fail_result(
 			result,
-			ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			str(chain_check.get("error_code", ERROR_OWNERSHIP_CHAIN_MISMATCH)),
 			str(chain_check.get("error", "The target node is not attached to the recorded ownership chain."))
 		)
 	var base_script_obj = chain_check.get("base_script", null)
@@ -593,25 +609,62 @@ static func _validate_ownership_chain(
 	generated_path: String,
 	base_path: String,
 	source_id: String,
+	verified_generated_source: String,
+	verified_base_source: String,
 ) -> Dictionary:
 	var target_script = target.get_script()
 	if target_script == null or not (target_script is GDScript):
-		return {"ok": false, "error": "The target node has no attached GDScript."}
+		return {
+			"ok": false,
+			"error_code": ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			"error": "The target node has no attached GDScript.",
+		}
 	if str(target_script.resource_path).simplify_path() != generated_path:
-		return {"ok": false, "error": "The target node is not attached to the recorded generated script."}
-	var attached_header := Identity.parse_header(target_script.get_source_code())
+		return {
+			"ok": false,
+			"error_code": ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			"error": "The target node is not attached to the recorded generated script.",
+		}
+	var live_generated_source := str(target_script.get_source_code())
+	var attached_header := Identity.parse_header(live_generated_source)
 	if (
-		not bool(attached_header.get("valid", false))
+		not bool(attached_header.get("is_generated", false))
+		or not bool(attached_header.get("valid", false))
 		or not bool(attached_header.get("supported", false))
 		or str(attached_header.get("source_id", "")) != source_id
 	):
-		return {"ok": false, "error": "The attached generated script header is invalid."}
+		return {
+			"ok": false,
+			"error_code": ERROR_GENERATED_HEADER_INVALID,
+			"error": "The attached generated script header is invalid.",
+		}
+	if Identity._normalize_newlines(live_generated_source) != Identity._normalize_newlines(verified_generated_source):
+		return {
+			"ok": false,
+			"error_code": ERROR_GENERATED_LIVE_SOURCE_MISMATCH,
+			"error": "The attached generated script has unsaved in-memory changes that do not match the verified generated file on disk.",
+		}
 	var base_script = target_script.get_base_script()
 	if base_script == null or not (base_script is GDScript):
-		return {"ok": false, "error": "The attached generated script has no recorded adopted base script."}
+		return {
+			"ok": false,
+			"error_code": ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			"error": "The attached generated script has no recorded adopted base script.",
+		}
 	if str(base_script.resource_path).simplify_path() != base_path:
-		return {"ok": false, "error": "The attached generated script does not extend the recorded adopted base script."}
-	return {"ok": true, "error": "", "base_script": base_script}
+		return {
+			"ok": false,
+			"error_code": ERROR_OWNERSHIP_CHAIN_MISMATCH,
+			"error": "The attached generated script does not extend the recorded adopted base script.",
+		}
+	var live_base_source := str(base_script.get_source_code())
+	if Identity._normalize_newlines(live_base_source) != Identity._normalize_newlines(verified_base_source):
+		return {
+			"ok": false,
+			"error_code": ERROR_ADOPTED_BASE_LIVE_SOURCE_MISMATCH,
+			"error": "The attached adopted base script has unsaved in-memory changes that do not match the verified adopted base file on disk.",
+		}
+	return {"ok": true, "error_code": "", "error": "", "base_script": base_script}
 
 
 static func _discover_top_level_functions(source: String, parser) -> Dictionary:
