@@ -820,7 +820,7 @@ func _on_block_canvas_add_block_code():
 		return
 	var preflight := attach_preflight(edited_node, scene_root)
 	if not bool(preflight.get("ok", false)):
-		_show_attach_message("Add FlowBlocks", str(preflight.get("message", "")))
+		_show_attach_message("Add Block Code", str(preflight.get("message", "")))
 		return
 
 	var block_code = BlockCode.new()
@@ -839,7 +839,7 @@ func _on_block_canvas_add_block_code():
 	undo_redo.commit_action()
 	var info := attach_info_message(edited_node, scene_root.scene_file_path)
 	if not info.is_empty():
-		_show_attach_message("Add FlowBlocks", info)
+		_show_attach_message("Add Block Code", info)
 
 
 func _select_node(node: Node):

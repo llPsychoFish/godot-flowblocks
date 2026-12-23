@@ -109,6 +109,21 @@ Sync from GDScript needs a format version 2 generated file. If the panel says
 the generated file is format version 1, the panel and the Sync dialog show the
 steps to regenerate it as format version 2.
 
+Sync limitations: only managed FlowBlocks functions are converted. Handwritten
+code and the handwritten base script are never changed. Conflicting edits are
+refused with a review message, unsupported statements become raw-code blocks,
+and a backup of the hand-edited generated file is kept.
+
+## Experimental script adoption
+
+Script adoption is experimental and disabled by default. The project setting
+`flowblocks/experimental` hides **Review Script Adoption** unless it is `true`.
+When enabled, **Review Script Adoption** opens a read-only preflight and review
+dialog; it does not copy, attach, or rewrite scripts. It requires a saved scene
+and a `.gd` script, and some script features are blocked or need review. The
+original handwritten script is never modified. Lifecycle extraction is not
+completed and is not a user feature.
+
 ## High Level Blocks
 
 We have some high level blocks for simplifying common game elements.

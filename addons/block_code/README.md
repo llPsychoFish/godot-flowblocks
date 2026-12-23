@@ -106,6 +106,23 @@ generated-looking parent scripts.
 `_init()` in a handwritten script without calling `super()` bypass generated
 setup, signal connections, or hooks.
 
+### Experimental script adoption
+
+Script adoption is experimental and disabled by default. The project setting
+`flowblocks/experimental` defaults to `false`, which hides the **Review Script
+Adoption** button. When it is set to `true`, **Review Script Adoption** opens a
+read-only preflight and review dialog; it does not copy, attach, or rewrite
+scripts. Ownership-preparation and lifecycle-bridge cleanup code are internal
+building blocks, not a completed user feature. Lifecycle extraction is not
+completed and is not exposed as a user feature.
+
+Current script adoption limits:
+
+- It requires a saved scene and a `.gd` developer script.
+- Some script features are blocked or need explicit review before adoption.
+- The editor flow is read-only; no automatic migration is available.
+- The original handwritten script is never modified.
+
 ## Features
 
 All features below are present in the current code unless marked otherwise.
@@ -184,6 +201,13 @@ All features below are present in the current code unless marked otherwise.
   without `super()` bypass generated setup and hooks.
 - Generated files are machine-owned and manual edits require confirmation before
   replacement.
+- **Sync from GDScript** requires a format version 2 generated file. It converts
+  only managed FlowBlocks functions, refuses conflicting edits, keeps
+  unsupported statements as raw-code blocks, and keeps a backup. Handwritten
+  code is never converted.
+- Script adoption is experimental and read-only in the editor, and is hidden
+  unless the `flowblocks/experimental` project setting is `true`. Lifecycle
+  extraction is not a completed user feature.
 - The block language and scene data format are experimental. Back up projects
   before upgrading the plugin.
 - Some custom-node blocks are defined in GDScript rather than `.tres` resources.
