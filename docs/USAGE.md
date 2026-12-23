@@ -41,6 +41,13 @@ node. Your script stays untouched. FlowBlocks writes its generated script under
 `res://generated/flowblocks/` and makes it extend your script (or, when you
 switch manually, makes your script extend the generated script).
 
+When you click **Add FlowBlocks** on a node that already has a script, the
+panel tells you the script stays untouched and which generated file will be
+created. Adding is refused with a clear message for unsaved scenes, built-in
+(embedded) scripts, and scripts with syntax errors. After attaching, the panel
+shows **Attached to `res://...`** and buttons **Open my script** and **Open
+generated script**.
+
 - **Signals you declare** in your handwritten script appear in the block picker
   under `Communication | Methods` as `when <signal> is emitted`. Attach blocks
   below it. The generated handler uses the signal arguments and connects in
@@ -74,6 +81,26 @@ In FlowBlocks, add `when jumped is emitted` blocks and a `define method
 visual_action` entry block. The generated script extends this file, connects
 `jumped` to `_jumped_blocks`, and exposes `visual_action()` so `call()` finds
 it. Your `_ready()` and `_physics_process()` keep running as written.
+
+## Editing the generated script and syncing back
+
+The generated file is machine-owned. If you edit it by hand, the FlowBlocks
+panel shows a generated-script-edited indicator and enables **Sync from
+GDScript**.
+
+1. Edit a managed function in the generated file and save it.
+2. Click **Sync from GDScript**. The preview shows how many blocks were
+   recognized, how many statements will be kept as raw code, and how many
+   problems were found.
+3. Click **Apply** to replace the visual-owned block data and regenerate the
+   file, or **Cancel** to leave everything unchanged.
+4. Ctrl+Z undoes the block change and restores the previous generated file.
+
+Only managed FlowBlocks functions are converted back. Handwritten code and the
+handwritten base script are never changed. Unsupported statements are kept as
+raw-code blocks with their exact text. A backup of the hand-edited generated
+file is kept. Syntax errors, conflicting edits, or unrecognized top-level members
+are reported and refused without changing anything.
 
 ## High Level Blocks
 
@@ -131,9 +158,10 @@ When the target node enters the tree, execution runs in this order:
    arity and the user can override it without `super()`.
 3. **Blocks** — the generated visual logic runs last, inside the generated hook.
 
-Signal connections are established in `_ready()` before the ready hook fires.
-Generated hooks are named `<signal_name>_blocks` and are connected to the
-target's signals directly. FlowBlocks does not generate `_init()`.
+Signal connections are established in `_flowblocks_connect_signals()` by
+`BlockCode` before deferred `_ready_blocks()` runs. Generated hooks are named
+`_<signal_name>_blocks` and are connected to the target's signals directly.
+FlowBlocks does not generate `_init()`.
 
 If your handwritten script extends a generated script and overrides a hook,
 the generated code calls your hook via `call()` — you do not need `super()`.
