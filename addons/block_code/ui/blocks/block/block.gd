@@ -62,7 +62,8 @@ func _ready():
 
 func _set_editable(value) -> void:
 	editable = value
-	template_editor.editable = value
+	if template_editor != null:
+		template_editor.editable = value
 
 
 func _block_on_focus_entered():
@@ -115,6 +116,8 @@ func _update_template_editor():
 		template_editor.modified.connect(_on_template_editor_modified)
 	if not template_editor.drag_started.is_connected(_on_template_editor_drag_started):
 		template_editor.drag_started.connect(_on_template_editor_drag_started)
+	if template_editor.editable != editable:
+		template_editor.editable = editable
 
 
 func _on_template_editor_modified():

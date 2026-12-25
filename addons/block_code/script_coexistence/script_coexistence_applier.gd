@@ -551,7 +551,7 @@ static func _snapshot_baselines(baselines) -> Array[ManagedFunctionBaseline]:
 	if baselines == null:
 		return result
 	for baseline in baselines:
-		if baseline == null:
+		if baseline == null or not is_instance_valid(baseline):
 			continue
 		if baseline.has_method("duplicate_baseline"):
 			result.append(baseline.duplicate_baseline())
