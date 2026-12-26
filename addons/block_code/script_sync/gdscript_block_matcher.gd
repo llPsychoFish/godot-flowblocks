@@ -260,7 +260,13 @@ static func _match_move_window(
 		result.message = "Move with Keys sequence did not match exactly."
 		return _attach_raw(result)
 
-	var verified := _verified_matches(source_text, context, Catalog.KIND_MULTILINE)
+	# The generator wraps a nested value block in parentheses, such as
+	# "dir*(Vector2(1, 2))". The catalog template has none, so drop that one pair.
+	var wrapped_speed := RegEx.create_from_string(
+		"(velocity\\s*=\\s*dir\\s*\\*\\s*)\\((Vector2\\([^()]*\\))\\)"
+	)
+	var match_text := wrapped_speed.sub(source_text, "$1$2")
+	var verified := _verified_matches(match_text, context, Catalog.KIND_MULTILINE)
 	if verified["status"] == Catalog.STATUS_MATCHED:
 		var match_result: Catalog.MatchResult = verified["matches"][0]
 		result.status = Catalog.STATUS_MATCHED
