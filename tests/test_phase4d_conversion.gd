@@ -252,6 +252,34 @@ func test_conversion_one_function_scope_only() -> void:
 	assert_true(result.ast.root.children.size() == 3)
 
 
+func test_conversion_move_with_keys_parenthesized_speed_keeps_keys_and_speed() -> void:
+	var body := (
+		"var dir = Vector2()\n"
+		+ "dir.x += float(Input.is_key_pressed(OS.find_keycode_from_string(str(\"D\"))))\n"
+		+ "dir.x -= float(Input.is_key_pressed(OS.find_keycode_from_string(str(\"A\"))))\n"
+		+ "dir.y += float(Input.is_key_pressed(OS.find_keycode_from_string(str(\"S\"))))\n"
+		+ "dir.y -= float(Input.is_key_pressed(OS.find_keycode_from_string(str(\"W\"))))\n"
+		+ "dir = dir.normalized()\n"
+		+ "velocity = dir*(Vector2(250.0, 75.0))\n"
+		+ "move_and_slide()\n"
+	)
+	var result: Converter.ConversionResult = Converter.convert(body, {"node_class": "CharacterBody2D"})
+	assert_true(result.is_ok(), str(result.errors))
+	assert_eq(result.nodes.size(), 1, "The whole move-with-keys sequence must convert to one block.")
+	var block = result.nodes[0]
+	assert_eq(str(block.data.name), "characterbody2d_move", "The block must be the move-with-keys block.")
+	assert_eq(block.arguments.get("up"), "W", "The up key must be kept.")
+	assert_eq(block.arguments.get("down"), "S", "The down key must be kept.")
+	assert_eq(block.arguments.get("left"), "A", "The left key must be kept.")
+	assert_eq(block.arguments.get("right"), "D", "The right key must be kept.")
+	var speed = block.arguments.get("speed")
+	assert_not_null(speed, "The speed must be kept.")
+	assert_true(speed is BlockAST.ASTValueNode, "The speed must be a vector value block.")
+	assert_eq(str(speed.data.name), "vector2", "The speed must be a Vector2 value block.")
+	assert_eq(speed.arguments.get("x"), 250.0, "The speed x component must be kept.")
+	assert_eq(speed.arguments.get("y"), 75.0, "The speed y component must be kept.")
+
+
 func test_conversion_order_preserved_across_mixed_statements() -> void:
 	var body := (
 		"print(\"one\")\n"
