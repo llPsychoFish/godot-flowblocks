@@ -370,7 +370,7 @@ static func _match_items(
 		if token_index >= tokens.size():
 			return []
 		var token = tokens[token_index]
-		if token.type != item["type"] or token.text != item["text"]:
+		if not _literal_token_matches(item, token):
 			return []
 		return _match_items(
 			template,
@@ -417,6 +417,59 @@ static func _match_items(
 				memo
 			))
 	return results
+
+
+static func _literal_token_matches(item: Dictionary, token) -> bool:
+	if token.type != item["type"]:
+		return false
+	if token.text == item["text"]:
+		return true
+	if item["type"] == Tokenizer.TOKEN_IDENTIFIER and item["text"] == "__i":
+		return _is_generated_loop_variable(token.text)
+	return false
+
+
+static func _is_generated_loop_variable(text: String) -> bool:
+	if not text.begins_with("__i_"):
+		return false
+	var suffix := text.substr(4)
+	if suffix.is_empty():
+		return false
+	for index in range(suffix.length()):
+		var character := suffix[index]
+		if character < "0" or character > "9":
+			return false
+	return true
+
+
+static func _is_wrapped_in_parentheses(slice: Array) -> bool:
+	if slice.size() < 2:
+		return false
+	if slice[0].text != "(" or slice[slice.size() - 1].text != ")":
+		return false
+	var depth := 0
+	for index in range(slice.size()):
+		var text: String = str(slice[index].text)
+		if text == "(":
+			depth += 1
+		elif text == ")":
+			depth -= 1
+			if depth < 0:
+				return false
+			if depth == 0 and index != slice.size() - 1:
+				return false
+	return depth == 0
+
+
+static func _candidate_binding_slices(slice: Array) -> Array:
+	var candidates: Array = []
+	var current: Array = slice
+	while not current.is_empty():
+		candidates.append(current)
+		if not _is_wrapped_in_parentheses(current):
+			break
+		current = current.slice(1, current.size() - 1)
+	return candidates
 
 
 static func _bind_placeholder(
@@ -466,44 +519,50 @@ static func _bind_placeholder(
 		return []
 
 	var results: Array = []
-	if slice.size() == 1:
-		var token = slice[0]
-		var literal_type := _literal_type(token)
-		if not literal_type.is_empty():
-			if _type_compatible(literal_type, expected_type):
-				results.append(_make_span_binding(parameter_name, slice, source_text, base_offset))
-			return results
+	for candidate_slice in _candidate_binding_slices(slice):
+		if candidate_slice.size() == 1:
+			var token = candidate_slice[0]
+			var literal_type := _literal_type(token)
+			if not literal_type.is_empty():
+				if _type_compatible(literal_type, expected_type):
+					results.append(_make_span_binding(
+						parameter_name, candidate_slice, source_text, base_offset
+					))
+				continue
+			if literal_only:
+				continue
+			if token.type == Tokenizer.TOKEN_IDENTIFIER:
+				var variable_type := _managed_variable_type(context, token.text)
+				if not variable_type.is_empty() and _type_compatible(variable_type, expected_type):
+					results.append(_make_span_binding(
+						parameter_name, candidate_slice, source_text, base_offset
+					))
+					continue
+
 		if literal_only:
-			return []
-		if token.type == Tokenizer.TOKEN_IDENTIFIER:
-			var variable_type := _managed_variable_type(context, token.text)
-			if not variable_type.is_empty() and _type_compatible(variable_type, expected_type):
-				results.append(_make_span_binding(parameter_name, slice, source_text, base_offset))
+			continue
 
-	if literal_only:
-		return results
-
-	for value_template in get_templates():
-		if value_template.kind != KIND_VALUE:
-			continue
-		if not _type_compatible(value_template.result_type, expected_type):
-			continue
-		if not _template_applicable(value_template, context):
-			continue
-		var value_bindings: Array = _match_template_tokens(
-			value_template, slice, context, source_text, base_offset, memo
-		)
-		for nested_bindings in value_bindings:
-			var binding := Binding.new(
-				parameter_name,
-				_binding_source(slice, source_text),
-				base_offset + int(slice[0].start_offset),
-				base_offset + int(slice[slice.size() - 1].end_offset),
-				str(slice[0].type),
-				value_template.id,
-				nested_bindings
+		for value_template in get_templates():
+			if value_template.kind != KIND_VALUE:
+				continue
+			if not _type_compatible(value_template.result_type, expected_type):
+				continue
+			if not _template_applicable(value_template, context):
+				continue
+			var value_bindings: Array = _match_template_tokens(
+				value_template, candidate_slice, context, source_text, base_offset, memo
 			)
-			results.append(binding)
+			for nested_bindings in value_bindings:
+				var binding := Binding.new(
+					parameter_name,
+					_binding_source(candidate_slice, source_text),
+					base_offset + int(candidate_slice[0].start_offset),
+					base_offset + int(candidate_slice[candidate_slice.size() - 1].end_offset),
+					str(candidate_slice[0].type),
+					value_template.id,
+					nested_bindings
+				)
+				results.append(binding)
 	return results
 
 

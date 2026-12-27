@@ -260,13 +260,7 @@ static func _match_move_window(
 		result.message = "Move with Keys sequence did not match exactly."
 		return _attach_raw(result)
 
-	# The generator wraps a nested value block in parentheses, such as
-	# "dir*(Vector2(1, 2))". The catalog template has none, so drop that one pair.
-	var wrapped_speed := RegEx.create_from_string(
-		"(velocity\\s*=\\s*dir\\s*\\*\\s*)\\((Vector2\\([^()]*\\))\\)"
-	)
-	var match_text := wrapped_speed.sub(source_text, "$1$2")
-	var verified := _verified_matches(match_text, context, Catalog.KIND_MULTILINE)
+	var verified := _verified_matches(source_text, context, Catalog.KIND_MULTILINE)
 	if verified["status"] == Catalog.STATUS_MATCHED:
 		var match_result: Catalog.MatchResult = verified["matches"][0]
 		result.status = Catalog.STATUS_MATCHED
@@ -537,7 +531,10 @@ static func _round_trip_matches(
 	var generated_tokens := _tokenize_code(generated)
 	if not source_tokens["ok"] or not generated_tokens["ok"]:
 		return false
-	return _token_arrays_equal(source_tokens["tokens"], generated_tokens["tokens"])
+	return _token_arrays_equal(
+		_normalise_round_trip_tokens(source_tokens["tokens"]),
+		_normalise_round_trip_tokens(generated_tokens["tokens"])
+	)
 
 
 static func _generate_code(
@@ -656,6 +653,78 @@ static func _code_tokens_for_text(text: String) -> Array:
 	if not tokenized["ok"]:
 		return []
 	return tokenized["tokens"]
+
+
+static func _normalise_round_trip_tokens(tokens: Array) -> Array:
+	var drop: Array = []
+	drop.resize(tokens.size())
+	drop.fill(false)
+	var stack: Array = []
+	for index in range(tokens.size()):
+		var token = tokens[index]
+		if token.type != Tokenizer.TOKEN_PUNCTUATION:
+			continue
+		if token.text == "(":
+			var is_grouping := true
+			if index > 0:
+				var previous = tokens[index - 1]
+				if previous.type == Tokenizer.TOKEN_IDENTIFIER:
+					is_grouping = _is_grouping_keyword(str(previous.text))
+				elif previous.text == ")" or previous.text == "]" or previous.text == "}":
+					is_grouping = false
+			stack.append({"index": index, "grouping": is_grouping})
+		elif token.text == ")":
+			if not stack.is_empty():
+				var open = stack.pop_back()
+				if bool(open["grouping"]):
+					drop[int(open["index"])] = true
+					drop[index] = true
+	var result: Array = []
+	for index in range(tokens.size()):
+		if drop[index]:
+			continue
+		var token = tokens[index]
+		var text := str(token.text)
+		if token.type == Tokenizer.TOKEN_IDENTIFIER and Catalog._is_generated_loop_variable(text):
+			text = "__i"
+		if text == token.text:
+			result.append(token)
+		else:
+			result.append(Tokenizer.Token.new(
+				token.type,
+				text,
+				token.start_offset,
+				token.end_offset,
+				token.line,
+				token.column,
+				token.end_line,
+				token.end_column
+			))
+	return result
+
+
+static func _is_grouping_keyword(text: String) -> bool:
+	return text in [
+		"if",
+		"elif",
+		"while",
+		"for",
+		"in",
+		"not",
+		"and",
+		"or",
+		"return",
+		"assert",
+		"await",
+		"yield",
+		"match",
+		"when",
+		"is",
+		"as",
+		"true",
+		"false",
+		"null",
+	]
 
 
 static func _token_arrays_equal(left: Array, right: Array) -> bool:

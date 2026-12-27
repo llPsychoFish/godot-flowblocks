@@ -358,3 +358,67 @@ func test_conversion_serialization_round_trip_preserves_all_statement_types() ->
 	assert_eq(str(loaded.block_serialization_trees[3].root.arguments.get("condition").name), "characterbody2d_is_on_floor")
 
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func test_conversion_accepts_generated_parenthesized_visual_constructs() -> void:
+	var context := {"node_class": "CharacterBody2D"}
+	var if_body := "if (is_on_floor()):\n\tprint(\"inside\")\n"
+	var if_result: Converter.ConversionResult = Converter.convert(if_body, context)
+	assert_true(if_result.is_ok(), str(if_result.errors))
+	assert_eq(if_result.nodes.size(), 1)
+	assert_eq(str(if_result.nodes[0].data.name), "if")
+	assert_eq(if_result.nodes[0].children.size(), 1)
+	assert_eq(str(if_result.nodes[0].children[0].data.name), "print")
+	var condition = if_result.nodes[0].arguments.get("condition")
+	assert_true(condition is BlockAST.ASTValueNode)
+	assert_eq(str(condition.data.name), "characterbody2d_is_on_floor")
+
+	var while_body := "while (is_on_floor()):\n\tprint(\"loop\")\n"
+	var while_result: Converter.ConversionResult = Converter.convert(while_body, context)
+	assert_true(while_result.is_ok(), str(while_result.errors))
+	assert_eq(while_result.nodes.size(), 1)
+	assert_eq(str(while_result.nodes[0].data.name), "while")
+	assert_eq(str(while_result.nodes[0].arguments.get("condition").data.name), "characterbody2d_is_on_floor")
+
+	var nested_body := (
+		"if ((is_on_floor()) or (not (Input.is_action_pressed('ui_accept')))):\n"
+		+ "\tprint(\"blocked\")\n"
+	)
+	var nested_result: Converter.ConversionResult = Converter.convert(nested_body, context)
+	assert_true(nested_result.is_ok(), str(nested_result.errors))
+	assert_eq(nested_result.nodes.size(), 1)
+	assert_eq(str(nested_result.nodes[0].data.name), "if")
+	var nested_condition = nested_result.nodes[0].arguments.get("condition")
+	assert_true(nested_condition is BlockAST.ASTValueNode)
+	assert_eq(str(nested_condition.data.name), "or")
+	var bool1 = nested_condition.arguments.get("bool1")
+	var bool2 = nested_condition.arguments.get("bool2")
+	assert_true(bool1 is BlockAST.ASTValueNode)
+	assert_true(bool2 is BlockAST.ASTValueNode)
+	assert_eq(str(bool1.data.name), "characterbody2d_is_on_floor")
+	assert_eq(str(bool2.data.name), "not")
+	var input_action = bool2.arguments.get("bool")
+	assert_true(input_action is BlockAST.ASTValueNode)
+	assert_eq(str(input_action.data.name), "is_input_actioned")
+	assert_eq(input_action.arguments.get("action"), "pressed")
+	assert_eq(input_action.arguments.get("action_name"), "ui_accept")
+
+	var for_body := "for __i_1 in 3:\n\tprint(\"tick\")\n"
+	var for_result: Converter.ConversionResult = Converter.convert(for_body, context)
+	assert_true(for_result.is_ok(), str(for_result.errors))
+	assert_eq(for_result.nodes.size(), 1)
+	assert_eq(str(for_result.nodes[0].data.name), "for")
+	assert_eq(for_result.nodes[0].arguments.get("number"), 3)
+	assert_eq(for_result.nodes[0].children.size(), 1)
+	assert_eq(str(for_result.nodes[0].children[0].data.name), "print")
+
+
+func test_conversion_keeps_unsupported_parenthesized_expression_raw() -> void:
+	var body := "if ((get_global_mouse_position()) == 1.0):\n\tprint(\"cmp\")\n"
+	var result: Converter.ConversionResult = Converter.convert(body, {
+		"node_class": "CharacterBody2D",
+	})
+	assert_true(result.is_ok(), str(result.errors))
+	assert_eq(result.nodes.size(), 1)
+	assert_true(RawCode.is_raw_code_definition(result.nodes[0].data))
+	assert_eq(result.nodes[0].raw_code, body)

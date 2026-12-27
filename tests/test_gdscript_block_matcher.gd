@@ -1796,3 +1796,72 @@ func test_matcher_supported_and_raw_results_coexist_with_complete_coverage() -> 
 	for item in result.items:
 		combined += item.source
 	assert_eq(combined, body)
+
+
+func test_matcher_accepts_generated_grouping_parentheses_and_loop_variable_names() -> void:
+	var context := {"node_class": "CharacterBody2D"}
+	var if_body := "if (is_on_floor()):\n\tprint(\"inside\")\n"
+	var if_result: Matcher.BodyMatchResult = Matcher.match_body(if_body, context)
+	assert_eq(str(if_result.status), "ok")
+	assert_eq(if_result.items.size(), 1)
+	var if_item: Matcher.StatementMatchResult = if_result.items[0]
+	assert_eq(str(if_item.status), "matched")
+	assert_eq(if_item.template_id, "if")
+	assert_true(if_item.round_trip_verified)
+	assert_eq(if_item.children.size(), 1)
+	assert_true(if_item.children[0].is_matched())
+	_assert_binding_offsets(if_body, if_item.bindings, "parenthesized if")
+
+	var while_body := "while (is_on_floor()):\n\tprint(\"loop\")\n"
+	var while_result: Matcher.BodyMatchResult = Matcher.match_body(while_body, context)
+	assert_eq(str(while_result.items[0].status), "matched")
+	assert_eq(while_result.items[0].template_id, "while")
+	assert_true(while_result.items[0].round_trip_verified)
+
+	var nested_body := (
+		"if ((is_on_floor()) or (not (Input.is_action_pressed('ui_accept')))):\n"
+		+ "\tprint(\"blocked\")\n"
+	)
+	var nested_result: Matcher.BodyMatchResult = Matcher.match_body(nested_body, context)
+	assert_eq(str(nested_result.status), "ok")
+	var nested_item: Matcher.StatementMatchResult = nested_result.items[0]
+	assert_eq(str(nested_item.status), "matched")
+	assert_eq(nested_item.template_id, "if")
+	assert_true(nested_item.round_trip_verified)
+	assert_eq(nested_item.bindings["condition"].value_template_id, "or")
+	_assert_binding_offsets(nested_body, nested_item.bindings, "nested condition")
+
+	for loop_source in [
+		"for __i_1 in 3:\n\tprint(\"tick\")\n",
+		"for __i_12 in (3):\n\tprint(\"tick\")\n",
+	]:
+		var for_result: Matcher.BodyMatchResult = Matcher.match_body(loop_source, context)
+		assert_eq(str(for_result.status), "ok", loop_source)
+		var for_item: Matcher.StatementMatchResult = for_result.items[0]
+		assert_eq(str(for_item.status), "matched", loop_source)
+		assert_eq(for_item.template_id, "for", loop_source)
+		assert_eq(for_item.bindings["number"].source, "3", loop_source)
+		assert_true(for_item.round_trip_verified, loop_source)
+
+
+func test_matcher_move_with_keys_parenthesized_speed_keeps_exact_bindings() -> void:
+	var lines := _move_lines()
+	var found_speed_line := false
+	for index in range(lines.size()):
+		var line := str(lines[index])
+		if line.begins_with("velocity = dir*Vector2("):
+			lines[index] = line.replace("velocity = dir*Vector2(", "velocity = dir*(Vector2(") + ")"
+			found_speed_line = true
+	assert_true(found_speed_line)
+	var body := _move_body(lines)
+	var result: Matcher.BodyMatchResult = Matcher.match_body(body, {
+		"node_class": "CharacterBody2D",
+	})
+	assert_eq(str(result.status), "ok")
+	var item: Matcher.StatementMatchResult = result.items[0]
+	assert_eq(str(item.status), "matched")
+	assert_eq(item.template_id, "characterbody2d_move")
+	assert_true(item.round_trip_verified)
+	assert_eq(item.bindings["speed"].source, "Vector2(100, 100)")
+	assert_eq(item.bindings["speed"].value_template_id, "vector2")
+	_assert_binding_offsets(body, item.bindings, "parenthesized move speed")
