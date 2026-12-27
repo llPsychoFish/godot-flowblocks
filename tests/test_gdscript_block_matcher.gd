@@ -695,7 +695,7 @@ func test_matcher_unsupported_expression_inside_supported_statement_is_unsupport
 		assert_eq(item.source, source, source)
 
 
-func test_matcher_compound_matches_only_when_all_children_match() -> void:
+func test_matcher_compound_matches_header_and_preserves_mixed_children() -> void:
 	var context := {"node_class": "CharacterBody2D"}
 	var matched_body := "if true:\n\tprint(\"inside\")\n"
 	var matched_result: Matcher.BodyMatchResult = Matcher.match_body(matched_body, context)
@@ -737,15 +737,31 @@ func test_matcher_compound_matches_only_when_all_children_match() -> void:
 	assert_eq(str(nested_result.items[0].children[0].status), "matched")
 	assert_eq(nested_result.items[0].children[0].template_id, "while")
 
-	var unsupported_bodies := [
+	var mixed_bodies := [
 		"if true:\n\tvelocity.x = 200.0\n",
 		"if true:\n\tprint(\"inside\")\n\tvelocity.x = 200.0\n",
 		"if true:\n\t# comment\n\tprint(\"inside\")\n",
 		"if true:\n\n\tprint(\"inside\")\n",
+	]
+	for source in mixed_bodies:
+		var body_result: Matcher.BodyMatchResult = Matcher.match_body(source, context)
+		assert_eq(str(body_result.status), "ok", source)
+		assert_eq(body_result.items.size(), 1, source)
+		var item: Matcher.StatementMatchResult = body_result.items[0]
+		assert_eq(str(item.status), "matched", source)
+		assert_eq(item.template_id, "if", source)
+		assert_eq(item.kind, "compound", source)
+		assert_true(item.is_compound, source)
+		assert_false(item.children.is_empty(), source)
+		assert_eq(item.source, source, source)
+		assert_true(item.round_trip_verified, source)
+		_assert_item_source_matches_offsets(source, item)
+
+	var unsupported_headers := [
 		"if unknown_flag:\n\tprint(\"inside\")\n",
 		"if true and true and true:\n\tprint(\"inside\")\n",
 	]
-	for source in unsupported_bodies:
+	for source in unsupported_headers:
 		var body_result: Matcher.BodyMatchResult = Matcher.match_body(source, context)
 		assert_eq(str(body_result.status), "ok", source)
 		assert_eq(body_result.items.size(), 1, source)
@@ -758,16 +774,41 @@ func test_matcher_compound_matches_only_when_all_children_match() -> void:
 		assert_false(item.round_trip_verified, source)
 
 
-func test_matcher_compound_with_ambiguous_child_is_unsupported() -> void:
+func test_matcher_compound_with_ambiguous_child_matches_with_raw_child() -> void:
 	var body := "if true:\n\tstop()\n"
 	var result: Matcher.BodyMatchResult = Matcher.match_body(body)
 	assert_eq(str(result.status), "ok")
 	assert_eq(result.items.size(), 1)
 	var item: Matcher.StatementMatchResult = result.items[0]
-	assert_eq(str(item.status), "unsupported")
+	assert_eq(str(item.status), "matched")
 	assert_eq(item.kind, "compound")
-	assert_true(item.children.is_empty())
+	assert_eq(item.template_id, "if")
+	assert_eq(item.children.size(), 1)
+	assert_true(item.children[0].is_raw())
+	assert_eq(str(item.children[0].status), "ambiguous")
+	assert_eq(item.children[0].source, "\tstop()\n")
 	assert_eq(item.source, body)
+
+
+func test_matcher_compound_preserves_inline_header_and_child_comments() -> void:
+	var context := {"node_class": "CharacterBody2D"}
+	var body := "if true: # header\n\t# child\n\tprint(\"x\") # inline\n"
+	var result: Matcher.BodyMatchResult = Matcher.match_body(body, context)
+	assert_eq(str(result.status), "ok")
+	var item: Matcher.StatementMatchResult = result.items[0]
+	assert_eq(str(item.status), "matched")
+	assert_eq(item.template_id, "if")
+	assert_eq(item.inline_comments, ["# header\n"])
+	assert_eq(item.children.size(), 2)
+	assert_true(item.children[0].is_raw())
+	assert_eq(item.children[0].kind, "comment")
+	assert_eq(item.children[0].source, "\t# child\n")
+	assert_eq(str(item.children[1].status), "matched")
+	assert_eq(item.children[1].inline_comments, ["# inline\n"])
+	assert_eq(item.source, body)
+	_assert_item_source_matches_offsets(body, item)
+	for child in item.children:
+		_assert_item_source_matches_offsets(body, child)
 
 
 func test_matcher_move_with_keys_exact_match() -> void:
@@ -879,26 +920,6 @@ func test_matcher_move_with_keys_near_matches_keep_window_unsupported() -> void:
 	assert_eq(extra_result.items[1].template_id, "move_and_slide")
 	assert_eq(extra_result.items[1].block_name, "characterbody2d_move_and_slide")
 
-	var comment_lines: Array = base_lines.duplicate()
-	comment_lines.insert(5, "# comment")
-	var comment_body := _move_body(comment_lines)
-	var comment_item: Matcher.StatementMatchResult = _assert_body_item_unsupported(
-		comment_body, context
-	)
-	assert_eq(comment_item.kind, "multiline")
-	assert_eq(comment_item.statement_count, 8)
-	assert_eq(comment_item.source, comment_body)
-
-	var blank_lines: Array = base_lines.duplicate()
-	blank_lines.insert(5, "")
-	var blank_body := _move_body(blank_lines)
-	var blank_item: Matcher.StatementMatchResult = _assert_body_item_unsupported(
-		blank_body, context
-	)
-	assert_eq(blank_item.kind, "multiline")
-	assert_eq(blank_item.statement_count, 8)
-	assert_eq(blank_item.source, blank_body)
-
 	var changed_lines: Array = base_lines.duplicate()
 	changed_lines[1] = str(changed_lines[1]).replace("dir.x", "direction.x")
 	var changed_body := _move_body(changed_lines)
@@ -916,6 +937,56 @@ func test_matcher_move_with_keys_near_matches_keep_window_unsupported() -> void:
 	)
 	assert_eq(altered_speed_item.kind, "multiline")
 	assert_eq(altered_speed_item.statement_count, 8)
+
+
+func test_matcher_move_with_keys_accepts_blank_and_comment_lines_and_inline_comments() -> void:
+	var template: Catalog.Template = _move_template()
+	var context := template.fixture_context
+	var base_lines: Array = _move_lines()
+
+	var blank_lines: Array = base_lines.duplicate()
+	blank_lines.insert(5, "")
+	var blank_body := _move_body(blank_lines)
+	var blank_result: Matcher.BodyMatchResult = Matcher.match_body(blank_body, context)
+	assert_eq(str(blank_result.status), "ok")
+	assert_eq(blank_result.items.size(), 1)
+	var blank_item: Matcher.StatementMatchResult = blank_result.items[0]
+	assert_eq(str(blank_item.status), "matched")
+	assert_eq(blank_item.template_id, "characterbody2d_move")
+	assert_eq(blank_item.kind, "multiline")
+	assert_eq(blank_item.statement_count, 8)
+	assert_eq(blank_item.source, blank_body)
+	assert_true(blank_item.inline_comments.is_empty())
+	_assert_binding_offsets(blank_body, blank_item.bindings, "move blank")
+	_assert_item_source_matches_offsets(blank_body, blank_item)
+
+	var comment_lines: Array = base_lines.duplicate()
+	comment_lines.insert(5, "# comment")
+	var comment_body := _move_body(comment_lines)
+	var comment_result: Matcher.BodyMatchResult = Matcher.match_body(comment_body, context)
+	assert_eq(str(comment_result.status), "ok")
+	assert_eq(comment_result.items.size(), 1)
+	var comment_item: Matcher.StatementMatchResult = comment_result.items[0]
+	assert_eq(str(comment_item.status), "matched")
+	assert_eq(comment_item.template_id, "characterbody2d_move")
+	assert_eq(comment_item.source, comment_body)
+	assert_eq(comment_item.inline_comments, ["# comment\n"])
+	assert_eq(comment_item.bindings["speed"].source, "Vector2(100, 100)")
+	_assert_binding_offsets(comment_body, comment_item.bindings, "move comment line")
+
+	var inline_lines: Array = base_lines.duplicate()
+	inline_lines[2] = str(inline_lines[2]) + " # right key"
+	var inline_body := _move_body(inline_lines)
+	var inline_result: Matcher.BodyMatchResult = Matcher.match_body(inline_body, context)
+	assert_eq(str(inline_result.status), "ok")
+	assert_eq(inline_result.items.size(), 1)
+	var inline_item: Matcher.StatementMatchResult = inline_result.items[0]
+	assert_eq(str(inline_item.status), "matched")
+	assert_eq(inline_item.template_id, "characterbody2d_move")
+	assert_eq(inline_item.source, inline_body)
+	assert_eq(inline_item.inline_comments, ["# right key\n"])
+	assert_eq(inline_item.bindings["right"].source, "\"D\"")
+	_assert_binding_offsets(inline_body, inline_item.bindings, "move inline comment")
 
 
 func test_matcher_move_with_keys_surrounding_statements_stay_independent() -> void:
@@ -1327,7 +1398,7 @@ func test_matcher_nested_compounds_match_or_fail_atomically() -> void:
 	_assert_binding_offsets(nested_body, for_item.bindings, "nested for")
 	_assert_binding_offsets(nested_body, print_item.bindings, "nested print")
 
-	var unsupported_cases := [
+	var mixed_cases := [
 		"if true:\n\twhile true:\n\t\tvelocity.x = 200.0\n",
 		(
 			"if true:\n\twhile true:\n\t\tfor __i in 3:\n"
@@ -1336,18 +1407,23 @@ func test_matcher_nested_compounds_match_or_fail_atomically() -> void:
 		"if true:\n\twhile true:\n\t\tprint(\"ok\")\n\t\t# comment\n",
 		"if true:\n\twhile true:\n\t\tstop()\n",
 	]
-	for source in unsupported_cases:
+	for source in mixed_cases:
 		var result: Matcher.BodyMatchResult = Matcher.match_body(source, context)
 		assert_eq(str(result.status), "ok", source)
 		assert_eq(result.items.size(), 1, source)
 		var item: Matcher.StatementMatchResult = result.items[0]
-		assert_eq(str(item.status), "unsupported", source)
+		assert_eq(str(item.status), "matched", source)
 		assert_eq(item.kind, "compound", source)
+		assert_eq(item.template_id, "if", source)
 		assert_true(item.is_compound, source)
-		assert_true(item.children.is_empty(), source)
+		assert_eq(item.children.size(), 1, source)
+		assert_eq(str(item.children[0].status), "matched", source)
+		assert_eq(item.children[0].template_id, "while", source)
+		assert_false(item.children[0].children.is_empty(), source)
 		assert_eq(item.source, source, source)
-		assert_false(item.round_trip_verified, source)
+		assert_true(item.round_trip_verified, source)
 		_assert_item_source_matches_offsets(source, item)
+		_assert_item_source_matches_offsets(source, item.children[0])
 
 
 func test_matcher_move_with_keys_keeps_surrounding_items_independent() -> void:
@@ -1402,7 +1478,7 @@ func test_matcher_move_with_keys_keeps_surrounding_items_independent() -> void:
 				assert_eq(result.items[index].end_offset, result.items[index + 1].start_offset, label)
 
 
-func test_matcher_move_near_match_does_not_consume_outside_window() -> void:
+func test_matcher_move_with_inserted_trivia_stays_inside_window() -> void:
 	var template: Catalog.Template = _move_template()
 	var context := template.fixture_context
 	var base_lines: Array = _move_lines()
@@ -1423,10 +1499,15 @@ func test_matcher_move_near_match_does_not_consume_outside_window() -> void:
 		assert_eq(str(before.status), "matched", label)
 		assert_eq(before.template_id, "print", label)
 		var window: Matcher.StatementMatchResult = result.items[1]
-		assert_eq(str(window.status), "unsupported", label)
+		assert_eq(str(window.status), "matched", label)
+		assert_eq(window.template_id, "characterbody2d_move", label)
 		assert_eq(window.kind, "multiline", label)
 		assert_eq(window.statement_count, 8, label)
 		assert_true(window.children.is_empty(), label)
+		if inserted.is_empty():
+			assert_true(window.inline_comments.is_empty(), label)
+		else:
+			assert_eq(window.inline_comments, ["# comment\n"], label)
 		var after: Matcher.StatementMatchResult = result.items[2]
 		assert_eq(str(after.status), "matched", label)
 		assert_eq(after.template_id, "print", label)
@@ -1439,6 +1520,349 @@ func test_matcher_move_near_match_does_not_consume_outside_window() -> void:
 		assert_eq(after.source, "print(\"after\")\n", label)
 		assert_eq(slide.source, "move_and_slide()\n", label)
 		assert_eq(window.source, _move_body(move_lines), label)
+
+
+func test_matcher_supported_templates_accept_harmless_whitespace_and_inline_comments() -> void:
+	for template in Catalog.get_templates():
+		if template.kind == Catalog.KIND_VALUE:
+			continue
+		var context: Dictionary = template.fixture_context.duplicate(true)
+		var fixture: String = template.positive_fixture
+		var label: String = template.id
+
+		var spaced_lines: Array = []
+		for line in fixture.split("\n"):
+			var spaced_line := str(line).replace("(", " ( ").replace(")", " ) ").replace(",", " , ")
+			spaced_line = spaced_line.replace("var dir", "var  dir")
+			spaced_lines.append("    " + spaced_line + "   ")
+		var spaced_body := "\n".join(spaced_lines) + "\n"
+		var spaced_result: Matcher.BodyMatchResult = Matcher.match_body(spaced_body, context)
+		assert_eq(str(spaced_result.status), "ok", label + " whitespace")
+		assert_eq(spaced_result.items.size(), 1, label + " whitespace items")
+		var spaced_item: Matcher.StatementMatchResult = spaced_result.items[0]
+		assert_eq(str(spaced_item.status), "matched", label + " whitespace")
+		var expected_block_name: String = template.block_name
+		if expected_block_name.is_empty() and template.dynamic_kind == Catalog.DYNAMIC_VARIABLE_SETTER:
+			expected_block_name = "set_var_score"
+		assert_eq(spaced_item.block_name, expected_block_name, label + " whitespace")
+		assert_true(spaced_result.coverage.get("complete", false), label + " whitespace coverage")
+		_assert_item_source_matches_offsets(spaced_body, spaced_item)
+		_assert_binding_offsets(spaced_body, spaced_item.bindings, label + " whitespace")
+
+		var comment_body := fixture + " # note\n"
+		var comment_result: Matcher.BodyMatchResult = Matcher.match_body(comment_body, context)
+		assert_eq(str(comment_result.status), "ok", label + " inline comment")
+		assert_eq(comment_result.items.size(), 1, label + " inline comment items")
+		var comment_item: Matcher.StatementMatchResult = comment_result.items[0]
+		assert_eq(str(comment_item.status), "matched", label + " inline comment")
+		assert_eq(comment_item.block_name, expected_block_name, label + " inline comment")
+		assert_eq(comment_item.source, comment_body, label + " inline comment source")
+		assert_eq(comment_item.inline_comments, ["# note\n"], label + " inline comments")
+		assert_true(comment_result.coverage.get("complete", false), label + " inline coverage")
+		_assert_item_source_matches_offsets(comment_body, comment_item)
+		_assert_binding_offsets(comment_body, comment_item.bindings, label + " inline comment")
+
+
+func test_matcher_negative_numeric_literals_match_supported_value_parameters() -> void:
+	var cases := [
+		[
+			"rotation_degrees = -45\n",
+			{"node_class": "Node2D"},
+			"Node2D_set_rotation_degrees",
+			"Node2D_set_rotation_degrees",
+			"value",
+			"-45",
+		],
+		[
+			"rotation_degrees = (-45)\n",
+			{"node_class": "Node2D"},
+			"Node2D_set_rotation_degrees",
+			"Node2D_set_rotation_degrees",
+			"value",
+			"-45",
+		],
+		[
+			"mass = -2.5\n",
+			{"node_class": "RigidBody2D"},
+			"RigidBody2D_set_mass",
+			"RigidBody2D_set_mass",
+			"value",
+			"-2.5",
+		],
+		[
+			"angular_velocity = -3.0\n",
+			{"node_class": "RigidBody2D"},
+			"RigidBody2D_set_angular_velocity",
+			"RigidBody2D_set_angular_velocity",
+			"value",
+			"-3.0",
+		],
+		[
+			"score = -1\n",
+			{"managed_variables": {"score": TYPE_INT}},
+			"variable_setter",
+			"set_var_score",
+			"value",
+			"-1",
+		],
+		[
+			"score = -1.5\n",
+			{"managed_variables": {"score": TYPE_FLOAT}},
+			"variable_setter",
+			"set_var_score",
+			"value",
+			"-1.5",
+		],
+		[
+			"score = - 5\n",
+			{"managed_variables": {"score": TYPE_INT}},
+			"variable_setter",
+			"set_var_score",
+			"value",
+			"- 5",
+		],
+	]
+	for case_data in cases:
+		var source: String = case_data[0]
+		var context: Dictionary = case_data[1]
+		var result: Matcher.BodyMatchResult = Matcher.match_body(source, context)
+		assert_eq(str(result.status), "ok", source)
+		assert_eq(result.items.size(), 1, source)
+		assert_true(result.coverage.get("complete", false), source)
+		var item: Matcher.StatementMatchResult = result.items[0]
+		assert_eq(str(item.status), "matched", source)
+		assert_eq(item.template_id, case_data[2], source)
+		assert_eq(item.block_name, case_data[3], source)
+		assert_true(item.round_trip_verified, source)
+		var binding: Catalog.Binding = item.bindings[case_data[4]]
+		assert_eq(binding.source, case_data[5], source)
+		assert_eq(binding.token_type, "number", source)
+		_assert_item_source_matches_offsets(source, item)
+		_assert_binding_offsets(source, item.bindings, source)
+
+	var vector_result: Matcher.StatementMatchResult = Matcher.match_value("Vector2(-1, -2)")
+	assert_eq(str(vector_result.status), "matched")
+	assert_eq(vector_result.template_id, "vector2")
+	assert_eq(vector_result.bindings["x"].source, "-1")
+	assert_eq(vector_result.bindings["x"].token_type, "number")
+	assert_eq(vector_result.bindings["y"].source, "-2")
+	assert_eq(vector_result.bindings["y"].token_type, "number")
+	assert_true(vector_result.round_trip_verified)
+
+	var compare_result: Matcher.StatementMatchResult = Matcher.match_value("1 < -2")
+	assert_eq(str(compare_result.status), "matched")
+	assert_eq(compare_result.template_id, "compare_<")
+	assert_eq(compare_result.bindings["float1"].source, "1")
+	assert_eq(compare_result.bindings["float2"].source, "-2")
+	assert_eq(compare_result.bindings["float2"].token_type, "number")
+	assert_true(compare_result.round_trip_verified)
+
+	var compound_body := "if (1 < -2):\n\tprint(\"inside\")\n"
+	var compound_result: Matcher.BodyMatchResult = Matcher.match_body(compound_body)
+	assert_eq(str(compound_result.status), "ok")
+	assert_eq(compound_result.items.size(), 1)
+	var compound_item: Matcher.StatementMatchResult = compound_result.items[0]
+	assert_eq(str(compound_item.status), "matched")
+	assert_eq(compound_item.template_id, "if")
+	assert_eq(compound_item.children.size(), 1)
+	assert_eq(str(compound_item.children[0].status), "matched")
+	assert_eq(compound_item.children[0].template_id, "print")
+	_assert_binding_offsets(compound_body, compound_item.bindings, "negative compare")
+	_assert_binding_offsets(compound_body, compound_item.children[0].bindings, "negative compare child")
+
+	var unsupported_cases := [
+		["print(-1)\n", {}],
+		["visible = -1\n", {"node_class": "CanvasItem"}],
+		["score = -1.5\n", {"managed_variables": {"score": TYPE_INT}}],
+		["rotation_degrees = -value\n", {"node_class": "Node2D"}],
+		["rotation_degrees = --45\n", {"node_class": "Node2D"}],
+	]
+	for case_data in unsupported_cases:
+		var source: String = case_data[0]
+		var result: Matcher.BodyMatchResult = Matcher.match_body(source, case_data[1])
+		assert_eq(str(result.status), "ok", source)
+		assert_eq(result.items.size(), 1, source)
+		_assert_raw_item(source, result.items[0], source, source)
+		assert_true(result.coverage.get("complete", false), source)
+
+
+func test_matcher_line_continuations_match_supported_statements_and_values() -> void:
+	var print_body := "print(\\\n \"hello\")\n"
+	var print_result: Matcher.BodyMatchResult = Matcher.match_body(print_body)
+	assert_eq(str(print_result.status), "ok")
+	assert_eq(print_result.items.size(), 1)
+	assert_true(print_result.coverage.get("complete", false))
+	var print_item: Matcher.StatementMatchResult = print_result.items[0]
+	assert_eq(str(print_item.status), "matched")
+	assert_eq(print_item.template_id, "print")
+	assert_eq(print_item.bindings["text"].source, "\"hello\"")
+	assert_true(print_item.round_trip_verified)
+	_assert_item_source_matches_offsets(print_body, print_item)
+	_assert_binding_offsets(print_body, print_item.bindings, "line continuation print")
+
+	var commented_body := "print(\\\n \"hello\") # note\n"
+	var commented_result: Matcher.BodyMatchResult = Matcher.match_body(commented_body)
+	assert_eq(str(commented_result.status), "ok")
+	var commented_item: Matcher.StatementMatchResult = commented_result.items[0]
+	assert_eq(str(commented_item.status), "matched")
+	assert_eq(commented_item.template_id, "print")
+	assert_eq(commented_item.inline_comments, ["# note\n"])
+	assert_eq(commented_item.source, commented_body)
+
+	var if_body := "if \\\n true:\n\tprint(\\\n\t\t\"inside\")\n"
+	var if_result: Matcher.BodyMatchResult = Matcher.match_body(if_body)
+	assert_eq(str(if_result.status), "ok")
+	assert_eq(if_result.items.size(), 1)
+	assert_true(if_result.coverage.get("complete", false))
+	var if_item: Matcher.StatementMatchResult = if_result.items[0]
+	assert_eq(str(if_item.status), "matched")
+	assert_eq(if_item.template_id, "if")
+	assert_eq(if_item.children.size(), 1)
+	assert_eq(str(if_item.children[0].status), "matched")
+	assert_eq(if_item.children[0].template_id, "print")
+	assert_eq(if_item.children[0].bindings["text"].source, "\"inside\"")
+	assert_true(if_item.round_trip_verified)
+	_assert_binding_offsets(if_body, if_item.bindings, "line continuation if")
+	_assert_binding_offsets(if_body, if_item.children[0].bindings, "line continuation if child")
+
+	var for_body := "for \\\n __i in 3:\n\tprint(\"tick\")\n"
+	var for_result: Matcher.BodyMatchResult = Matcher.match_body(for_body)
+	assert_eq(str(for_result.status), "ok")
+	var for_item: Matcher.StatementMatchResult = for_result.items[0]
+	assert_eq(str(for_item.status), "matched")
+	assert_eq(for_item.template_id, "for")
+	assert_eq(for_item.bindings["number"].source, "3")
+	assert_true(for_item.round_trip_verified)
+
+	var and_body := "if true and \\\n false:\n\tprint(\"x\")\n"
+	var and_result: Matcher.BodyMatchResult = Matcher.match_body(and_body)
+	assert_eq(str(and_result.status), "ok")
+	var and_item: Matcher.StatementMatchResult = and_result.items[0]
+	assert_eq(str(and_item.status), "matched")
+	assert_eq(and_item.template_id, "if")
+	assert_eq(and_item.bindings["condition"].value_template_id, "and")
+	assert_eq(and_item.bindings["condition"].nested_bindings["bool1"].source, "true")
+	assert_eq(and_item.bindings["condition"].nested_bindings["bool2"].source, "false")
+	assert_true(and_item.round_trip_verified)
+	_assert_binding_offsets(and_body, and_item.bindings, "line continuation and")
+
+	var action_result: Matcher.StatementMatchResult = Matcher.match_value(
+		"Input.is_action_pressed(\\\n 'jump')"
+	)
+	assert_eq(str(action_result.status), "matched")
+	assert_eq(action_result.template_id, "input_action_pressed")
+	assert_eq(action_result.bindings["action_name"].source, "'jump'")
+	assert_true(action_result.round_trip_verified)
+
+	var vector_result: Matcher.StatementMatchResult = Matcher.match_value("Vector2(1, \\\n 2)")
+	assert_eq(str(vector_result.status), "matched")
+	assert_eq(vector_result.template_id, "vector2")
+	assert_eq(vector_result.bindings["x"].source, "1")
+	assert_eq(vector_result.bindings["y"].source, "2")
+	assert_true(vector_result.round_trip_verified)
+
+
+func test_matcher_line_continuations_keep_unsupported_syntax_raw_and_preserve_order() -> void:
+	var context := {"node_class": "CharacterBody2D"}
+	var body := (
+		"print(\\\n \"before\") # before note\n"
+		+ "velocity.x = \\\n 200.0\n"
+		+ "if unknown_flag and \\\n true:\n\tprint(\"blocked\")\n"
+	)
+	var result: Matcher.BodyMatchResult = Matcher.match_body(body, context)
+	assert_eq(str(result.status), "ok")
+	assert_eq(result.items.size(), 3)
+	assert_true(result.coverage.get("complete", false))
+	var print_item: Matcher.StatementMatchResult = result.items[0]
+	assert_eq(str(print_item.status), "matched")
+	assert_eq(print_item.template_id, "print")
+	assert_eq(print_item.bindings["text"].source, "\"before\"")
+	assert_eq(print_item.inline_comments, ["# before note\n"])
+	var raw_statement: Matcher.StatementMatchResult = result.items[1]
+	_assert_raw_item(body, raw_statement, "velocity.x = \\\n 200.0\n", "line continuation raw")
+	assert_eq(str(raw_statement.status), "unsupported")
+	var raw_compound: Matcher.StatementMatchResult = result.items[2]
+	_assert_raw_item(
+		body,
+		raw_compound,
+		"if unknown_flag and \\\n true:\n\tprint(\"blocked\")\n",
+		"line continuation raw compound"
+	)
+	assert_eq(str(raw_compound.status), "unsupported")
+	assert_true(raw_compound.children.is_empty())
+	var rebuild := ""
+	for item in result.items:
+		rebuild += item.source
+	assert_eq(rebuild, body)
+	_assert_item_source_matches_offsets(body, print_item)
+	_assert_binding_offsets(body, print_item.bindings, "line continuation order")
+
+
+func test_matcher_move_with_keys_accepts_wrapped_statements_and_negative_speed() -> void:
+	var body := (
+		"var dir = Vector2()\n"
+		+ "dir.x += float(Input.is_key_pressed(OS.find_keycode_from_string(str(\"D\"))))\n"
+		+ "dir.x -= float(Input.is_key_pressed(OS.find_keycode_from_string(str(\"A\"))))\n"
+		+ "dir.y += float(Input.is_key_pressed(OS.find_keycode_from_string(str(\"S\"))))\n"
+		+ "dir.y -= float(Input.is_key_pressed(OS.find_keycode_from_string(str(\"W\"))))\n"
+		+ "dir = dir.normalized(\n)\n"
+		+ "velocity = dir*Vector2(\n\t-100, # x speed\n\t-50\n)\n"
+		+ "move_and_slide(\n)\n"
+	)
+	var context := {"node_class": "CharacterBody2D"}
+	var result: Matcher.BodyMatchResult = Matcher.match_body(body, context)
+	assert_eq(str(result.status), "ok")
+	assert_eq(result.items.size(), 1)
+	assert_true(result.coverage.get("complete", false))
+	var item: Matcher.StatementMatchResult = result.items[0]
+	assert_eq(str(item.status), "matched")
+	assert_eq(item.template_id, "characterbody2d_move")
+	assert_eq(item.kind, "multiline")
+	assert_eq(item.statement_count, 8)
+	assert_eq(item.source, body)
+	assert_eq(item.inline_comments, ["# x speed\n"])
+	assert_true(item.round_trip_verified)
+	assert_eq(item.bindings["right"].source, "\"D\"")
+	assert_eq(item.bindings["left"].source, "\"A\"")
+	assert_eq(item.bindings["down"].source, "\"S\"")
+	assert_eq(item.bindings["up"].source, "\"W\"")
+	assert_eq(item.bindings["speed"].source, "Vector2(\n\t-100, # x speed\n\t-50\n)")
+	assert_eq(item.bindings["speed"].value_template_id, "vector2")
+	assert_eq(item.bindings["speed"].nested_bindings["x"].source, "-100")
+	assert_eq(item.bindings["speed"].nested_bindings["x"].token_type, "number")
+	assert_eq(item.bindings["speed"].nested_bindings["y"].source, "-50")
+	assert_eq(item.bindings["speed"].nested_bindings["y"].token_type, "number")
+	_assert_item_source_matches_offsets(body, item)
+	_assert_binding_offsets(body, item.bindings, "wrapped move")
+
+	var lc_lines := _move_lines()
+	for index in range(lc_lines.size()):
+		if str(lc_lines[index]).begins_with("velocity = dir*Vector2("):
+			lc_lines[index] = "velocity = dir* \\\n Vector2(100, 100)"
+	var lc_body := _move_body(lc_lines)
+	var lc_result: Matcher.BodyMatchResult = Matcher.match_body(lc_body, context)
+	assert_eq(str(lc_result.status), "ok")
+	assert_eq(lc_result.items.size(), 1)
+	var lc_item: Matcher.StatementMatchResult = lc_result.items[0]
+	assert_eq(str(lc_item.status), "matched")
+	assert_eq(lc_item.template_id, "characterbody2d_move")
+	assert_eq(lc_item.statement_count, 8)
+	assert_eq(lc_item.source, lc_body)
+	assert_eq(lc_item.bindings["speed"].source, "Vector2(100, 100)")
+	assert_true(lc_item.round_trip_verified)
+	_assert_binding_offsets(lc_body, lc_item.bindings, "line continuation move")
+
+	var invalid_lines := _move_lines()
+	invalid_lines[6] = "velocity = dir*Vector2(\n 100\n)"
+	var invalid_body := _move_body(invalid_lines)
+	var invalid_result: Matcher.BodyMatchResult = Matcher.match_body(invalid_body, context)
+	assert_eq(str(invalid_result.status), "ok")
+	assert_eq(invalid_result.items.size(), 1)
+	_assert_raw_item(invalid_body, invalid_result.items[0], invalid_body, "wrapped move near miss")
+	assert_eq(invalid_result.items[0].kind, "multiline")
+	assert_eq(invalid_result.items[0].statement_count, 8)
+	assert_eq(str(invalid_result.items[0].status), "unsupported")
+	assert_true(invalid_result.coverage.get("complete", false))
 
 
 func test_matcher_round_trip_rejects_changed_operators_literals_identifiers_and_structure() -> void:
@@ -1610,9 +2034,28 @@ func test_matcher_unsupported_and_inline_comment_statements_become_exact_raw_res
 	var inline_result: Matcher.BodyMatchResult = Matcher.match_body(inline_source)
 	assert_eq(str(inline_result.status), "ok")
 	assert_eq(inline_result.items.size(), 1)
-	_assert_raw_item(inline_source, inline_result.items[0], inline_source, "inline comment")
-	assert_true(inline_result.items[0].template_id.is_empty())
+	var inline_item: Matcher.StatementMatchResult = inline_result.items[0]
+	assert_eq(str(inline_item.status), "matched")
+	assert_eq(inline_item.template_id, "print")
+	assert_eq(inline_item.source, inline_source)
+	assert_eq(inline_item.inline_comments, ["# keep this comment\n"])
 	assert_true(inline_result.coverage.get("complete", false))
+	_assert_item_source_matches_offsets(inline_source, inline_item)
+	_assert_binding_offsets(inline_source, inline_item.bindings, "inline comment")
+
+	var unsupported_inline_source := "velocity.x = 200.0 # keep raw\n"
+	var unsupported_inline_result: Matcher.BodyMatchResult = Matcher.match_body(
+		unsupported_inline_source, context
+	)
+	assert_eq(str(unsupported_inline_result.status), "ok")
+	assert_eq(unsupported_inline_result.items.size(), 1)
+	_assert_raw_item(
+		unsupported_inline_source,
+		unsupported_inline_result.items[0],
+		unsupported_inline_source,
+		"unsupported inline comment"
+	)
+	assert_true(unsupported_inline_result.coverage.get("complete", false))
 
 
 func test_matcher_groups_consecutive_comments_and_blank_lines_in_order() -> void:
@@ -1646,15 +2089,13 @@ func test_matcher_groups_consecutive_comments_and_blank_lines_in_order() -> void
 	assert_eq(blank_result.items[1].kind, "blank")
 
 
-func test_matcher_compound_failures_become_one_raw_result_without_children() -> void:
+func test_matcher_compound_header_failures_become_one_raw_result_without_children() -> void:
 	var context := {"node_class": "CharacterBody2D"}
 	var cases := [
-		"if true:\n\tprint(unknown_variable)\n",
-		"while true:\n\tvelocity.x = 200.0\n",
-		"for __i in 3:\n\tvelocity.x = 200.0\n",
-		"if true:\n\t# note\n\tvelocity.x = 200.0\n",
-		"if true:\n\t# note\n\tprint(\"ok\")\n",
-		"while true:\n\n\tprint(\"ok\")\n",
+		"if unknown_flag:\n\tprint(\"ok\")\n",
+		"while unknown_flag:\n\tprint(\"ok\")\n",
+		"for i in 3:\n\tprint(\"ok\")\n",
+		"if true and true and true:\n\tprint(\"ok\")\n",
 	]
 	for source in cases:
 		var result: Matcher.BodyMatchResult = Matcher.match_body(source, context)
@@ -1677,15 +2118,15 @@ func test_matcher_compound_failures_become_one_raw_result_without_children() -> 
 	assert_eq(str(branch_result.status), "ok")
 	assert_eq(branch_result.items.size(), 3)
 	_assert_matched_item(branch_body, branch_result.items[0], "if", "if branch")
-	_assert_raw_item(
-		branch_body,
-		branch_result.items[1],
-		"elif false:\n\tprint(unknown_variable)\n",
-		"elif raw branch"
-	)
-	assert_eq(str(branch_result.items[1].status), "unsupported")
+	_assert_matched_item(branch_body, branch_result.items[1], "else_if", "elif branch")
 	assert_eq(branch_result.items[1].kind, "compound")
-	assert_true(branch_result.items[1].children.is_empty())
+	assert_eq(branch_result.items[1].children.size(), 1)
+	assert_true(branch_result.items[1].children[0].is_raw())
+	assert_eq(
+		branch_result.items[1].children[0].source,
+		"\tprint(unknown_variable)\n",
+		"elif raw child"
+	)
 	_assert_matched_item(branch_body, branch_result.items[2], "else", "else branch")
 	assert_true(branch_result.coverage.get("complete", false))
 
@@ -1722,13 +2163,22 @@ func test_matcher_raw_results_preserve_crlf_tabs_and_spaces() -> void:
 				label + " trivia"
 			)
 			assert_eq(result.items[2].kind, "trivia", label)
-			_assert_raw_item(
-				body,
-				result.items[3],
+			var compound_item: Matcher.StatementMatchResult = result.items[3]
+			assert_eq(str(compound_item.status), "matched", label + " compound")
+			assert_eq(compound_item.template_id, "if", label + " compound")
+			assert_eq(compound_item.kind, "compound", label + " compound")
+			assert_eq(
+				compound_item.source,
 				indent + "if true:" + ending + indent + "\tprint(unknown)" + ending,
 				label + " compound"
 			)
-			assert_eq(result.items[3].kind, "compound", label)
+			assert_eq(compound_item.children.size(), 1, label + " compound child")
+			_assert_raw_item(
+				body,
+				compound_item.children[0],
+				indent + "\tprint(unknown)" + ending,
+				label + " compound raw child"
+			)
 			_assert_matched_item(body, result.items[4], "move_and_slide", label + " slide")
 			assert_true(result.coverage.get("complete", false), label)
 
@@ -1783,16 +2233,90 @@ func test_matcher_supported_and_raw_results_coexist_with_complete_coverage() -> 
 	assert_eq(result.items[1].kind, "trivia")
 	_assert_raw_item(body, result.items[2], "velocity.x = 200.0\n", "unsupported")
 	assert_eq(str(result.items[2].status), "unsupported")
-	_assert_raw_item(
-		body,
-		result.items[3],
-		"if true:\n\tprint(unknown_variable)\n",
-		"raw compound"
-	)
-	assert_eq(str(result.items[3].status), "unsupported")
+	var compound_item: Matcher.StatementMatchResult = result.items[3]
+	assert_eq(str(compound_item.status), "matched")
+	assert_eq(compound_item.template_id, "if")
+	assert_eq(compound_item.kind, "compound")
+	assert_eq(compound_item.source, "if true:\n\tprint(unknown_variable)\n")
+	assert_eq(compound_item.children.size(), 1)
+	assert_true(compound_item.children[0].is_raw())
+	assert_eq(compound_item.children[0].source, "\tprint(unknown_variable)\n")
 	_assert_matched_item(body, result.items[4], "move_and_slide", "slide")
-	_assert_raw_item(body, result.items[5], "print(\"end\") # inline\n", "inline comment")
+	var inline_item: Matcher.StatementMatchResult = result.items[5]
+	assert_eq(str(inline_item.status), "matched")
+	assert_eq(inline_item.template_id, "print")
+	assert_eq(inline_item.source, "print(\"end\") # inline\n")
+	assert_eq(inline_item.inline_comments, ["# inline\n"])
 	var combined := ""
 	for item in result.items:
 		combined += item.source
 	assert_eq(combined, body)
+
+
+func test_matcher_accepts_generated_grouping_parentheses_and_loop_variable_names() -> void:
+	var context := {"node_class": "CharacterBody2D"}
+	var if_body := "if (is_on_floor()):\n\tprint(\"inside\")\n"
+	var if_result: Matcher.BodyMatchResult = Matcher.match_body(if_body, context)
+	assert_eq(str(if_result.status), "ok")
+	assert_eq(if_result.items.size(), 1)
+	var if_item: Matcher.StatementMatchResult = if_result.items[0]
+	assert_eq(str(if_item.status), "matched")
+	assert_eq(if_item.template_id, "if")
+	assert_true(if_item.round_trip_verified)
+	assert_eq(if_item.children.size(), 1)
+	assert_true(if_item.children[0].is_matched())
+	_assert_binding_offsets(if_body, if_item.bindings, "parenthesized if")
+
+	var while_body := "while (is_on_floor()):\n\tprint(\"loop\")\n"
+	var while_result: Matcher.BodyMatchResult = Matcher.match_body(while_body, context)
+	assert_eq(str(while_result.items[0].status), "matched")
+	assert_eq(while_result.items[0].template_id, "while")
+	assert_true(while_result.items[0].round_trip_verified)
+
+	var nested_body := (
+		"if ((is_on_floor()) or (not (Input.is_action_pressed('ui_accept')))):\n"
+		+ "\tprint(\"blocked\")\n"
+	)
+	var nested_result: Matcher.BodyMatchResult = Matcher.match_body(nested_body, context)
+	assert_eq(str(nested_result.status), "ok")
+	var nested_item: Matcher.StatementMatchResult = nested_result.items[0]
+	assert_eq(str(nested_item.status), "matched")
+	assert_eq(nested_item.template_id, "if")
+	assert_true(nested_item.round_trip_verified)
+	assert_eq(nested_item.bindings["condition"].value_template_id, "or")
+	_assert_binding_offsets(nested_body, nested_item.bindings, "nested condition")
+
+	for loop_source in [
+		"for __i_1 in 3:\n\tprint(\"tick\")\n",
+		"for __i_12 in (3):\n\tprint(\"tick\")\n",
+	]:
+		var for_result: Matcher.BodyMatchResult = Matcher.match_body(loop_source, context)
+		assert_eq(str(for_result.status), "ok", loop_source)
+		var for_item: Matcher.StatementMatchResult = for_result.items[0]
+		assert_eq(str(for_item.status), "matched", loop_source)
+		assert_eq(for_item.template_id, "for", loop_source)
+		assert_eq(for_item.bindings["number"].source, "3", loop_source)
+		assert_true(for_item.round_trip_verified, loop_source)
+
+
+func test_matcher_move_with_keys_parenthesized_speed_keeps_exact_bindings() -> void:
+	var lines := _move_lines()
+	var found_speed_line := false
+	for index in range(lines.size()):
+		var line := str(lines[index])
+		if line.begins_with("velocity = dir*Vector2("):
+			lines[index] = line.replace("velocity = dir*Vector2(", "velocity = dir*(Vector2(") + ")"
+			found_speed_line = true
+	assert_true(found_speed_line)
+	var body := _move_body(lines)
+	var result: Matcher.BodyMatchResult = Matcher.match_body(body, {
+		"node_class": "CharacterBody2D",
+	})
+	assert_eq(str(result.status), "ok")
+	var item: Matcher.StatementMatchResult = result.items[0]
+	assert_eq(str(item.status), "matched")
+	assert_eq(item.template_id, "characterbody2d_move")
+	assert_true(item.round_trip_verified)
+	assert_eq(item.bindings["speed"].source, "Vector2(100, 100)")
+	assert_eq(item.bindings["speed"].value_template_id, "vector2")
+	_assert_binding_offsets(body, item.bindings, "parenthesized move speed")

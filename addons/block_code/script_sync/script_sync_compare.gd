@@ -14,6 +14,7 @@ class_name ScriptSyncCompare
 const Splitter = preload("res://addons/block_code/script_sync/managed_function_splitter.gd")
 const Identity = preload("res://addons/block_code/script_coexistence/generated_script_identity.gd")
 const Generator = preload("res://addons/block_code/code_generation/script_generator.gd")
+const LegacyFormat = preload("res://addons/block_code/script_sync/legacy_generated_format.gd")
 
 const CLASS_UNCHANGED := "unchanged"
 const CLASS_SCRIPT_ONLY_CHANGED := "script_only_changed"
@@ -244,11 +245,15 @@ static func _classify_function(
 
 	var baseline_source := str(baseline.source) if has_baseline else ""
 	var baseline_stored_hash := str(baseline.body_hash) if has_baseline else ""
-	var baseline_hash := Identity.compute_body_hash(baseline_source) if has_baseline else ""
+	var legacy_artifacts: Dictionary = {}
+	if has_baseline:
+		legacy_artifacts = LegacyFormat.collect_legacy_artifacts(baseline_source)
+	var baseline_hash := _comparison_hash(baseline_source, legacy_artifacts) if has_baseline else ""
+	var baseline_raw_hash := Identity.compute_body_hash(baseline_source) if has_baseline else ""
 	var script_source := str(script_entry.get("source", "")) if has_script else ""
-	var script_hash := Identity.compute_body_hash(script_source) if has_script else ""
+	var script_hash := _comparison_hash(script_source, legacy_artifacts) if has_script else ""
 	var visual_source := str(visual_entry.get("source", "")) if has_visual else ""
-	var visual_hash := Identity.compute_body_hash(visual_source) if has_visual else ""
+	var visual_hash := _comparison_hash(visual_source, legacy_artifacts) if has_visual else ""
 
 	var section_id := ""
 	if has_script:
@@ -268,7 +273,10 @@ static func _classify_function(
 			"warning"
 		))
 	else:
-		if baseline_stored_hash.is_empty() or baseline_stored_hash != baseline_hash:
+		if baseline_stored_hash.is_empty() or (
+			baseline_stored_hash != baseline_hash
+			and baseline_stored_hash != baseline_raw_hash
+		):
 			diagnostics.append(_diagnostic(
 				"baseline_stale",
 				"The stored baseline hash does not match the baseline source.",
@@ -378,6 +386,10 @@ static func _classify_function(
 		"present_in_visual": has_visual,
 		"diagnostics": diagnostics,
 	}
+
+
+static func _comparison_hash(source: String, legacy_artifacts: Dictionary) -> String:
+	return Identity.compute_body_hash(LegacyFormat.canonicalize_source(source, legacy_artifacts))
 
 
 static func _managed_map(split_result: Dictionary) -> Dictionary:

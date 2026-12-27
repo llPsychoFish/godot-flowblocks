@@ -270,3 +270,23 @@ func test_move_with_keys_wraps_key_inputs_as_strings() -> void:
 	assert_eq(reload_error, OK, "Generated move block should parse")
 
 	free_block_map(character_body_blocks)
+
+
+func test_move_with_keys_generation_does_not_emit_trailing_blank_line() -> void:
+	var character_body_blocks: Dictionary
+	build_block_map(character_body_blocks, BlocksCatalog.get_inherited_blocks("CharacterBody2D"))
+	var move_block: BlockDefinition = character_body_blocks[&"characterbody2d_move"]
+	var ast := BlockAST.new()
+	ast.root = BlockAST.ASTNode.new()
+	ast.root.data = move_block
+	ast.root.arguments = {
+		"up": "W",
+		"down": "S",
+		"left": "A",
+		"right": "D",
+		"speed": Vector2(100, 100),
+	}
+	var code := ast.root.get_code(0)
+	assert_true(code.ends_with("move_and_slide()\n"), code)
+	assert_false(code.contains("\n\n"), code)
+	free_block_map(character_body_blocks)

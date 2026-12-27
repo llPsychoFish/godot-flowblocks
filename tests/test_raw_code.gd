@@ -38,6 +38,19 @@ func test_raw_ast_keeps_relative_indentation_and_is_not_rewritten() -> void:
 	assert_true(code.contains("\n   \n"))
 
 
+func test_raw_ast_preserves_terminal_newlines_and_blank_lines() -> void:
+	var ast := BlockAST.new()
+	ast.root = BlockAST.ASTNode.new()
+	ast.root.data = RawCode.get_definition()
+	for source in ["line1\n", "# note\n\n", "\n", "line1\r\n"]:
+		ast.root.raw_code = source
+		assert_eq(ast.root.get_code(0), source, source.c_escape())
+	ast.root.raw_code = "# note\n\n"
+	assert_eq(ast.root.get_code(1), "\t# note\n\n")
+	ast.root.raw_code = "\n"
+	assert_eq(ast.root.get_code(1), "\n")
+
+
 func test_raw_indent_preserves_exact_line_endings() -> void:
 	var source := "a = 1\r\n\tb = 2\rc = 3"
 	var indented := RawCode.indent_source(source, 1)

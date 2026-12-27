@@ -171,6 +171,11 @@ static func has_block(block_name: StringName):
 	return block_name in _catalog
 
 
+static func get_all_blocks() -> Array:
+	setup()
+	return _catalog.values()
+
+
 static func _get_blocks_by_class(_class_name: String) -> Array[BlockDefinition]:
 	var result: Array[BlockDefinition]
 	result.assign(_catalog.values().filter(_block_definition_has_class_name.bind(_class_name)))

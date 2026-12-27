@@ -341,9 +341,21 @@ func _get_variable_block_definitions() -> Array[BlockDefinition]:
 func generate_ast_list() -> ASTList:
 	var ast_list := ASTList.new()
 	for tree in block_serialization_trees:
+		if tree == null or tree.root == null or _is_empty_raw_serialization(tree.root):
+			continue
 		var ast: BlockAST = _tree_to_ast(tree)
+		if ast.root == null:
+			continue
 		ast_list.append(ast, tree.canvas_position)
 	return ast_list
+
+
+static func _is_empty_raw_serialization(node: BlockSerialization) -> bool:
+	return (
+		node != null
+		and RawCode.is_raw_code_name(str(node.name))
+		and str(node.raw_code).strip_edges().is_empty()
+	)
 
 
 func _tree_to_ast(tree: BlockSerializationTree) -> BlockAST:
@@ -356,6 +368,8 @@ func _block_to_ast_node(node: BlockSerialization) -> BlockAST.ASTNode:
 	var ast_node := BlockAST.ASTNode.new()
 
 	if RawCode.is_raw_code_name(str(node.name)):
+		if str(node.raw_code).strip_edges().is_empty():
+			return null
 		ast_node.data = RawCode.get_definition()
 		ast_node.raw_code = node.raw_code
 		return ast_node
@@ -370,7 +384,9 @@ func _block_to_ast_node(node: BlockSerialization) -> BlockAST.ASTNode:
 
 	var children: Array[BlockAST.ASTNode]
 	for c in node.children:
-		children.append(_block_to_ast_node(c))
+		var child_node := _block_to_ast_node(c)
+		if child_node != null:
+			children.append(child_node)
 	ast_node.children = children
 
 	return ast_node
@@ -393,7 +409,11 @@ func _value_to_ast_value(value_node: ValueBlockSerialization) -> BlockAST.ASTVal
 func update_from_ast_list(ast_list: ASTList):
 	var trees: Array[BlockSerializationTree]
 	for ast_pair in ast_list.array:
+		if ast_pair == null or ast_pair.ast == null or ast_pair.ast.root == null:
+			continue
 		var root := _block_from_ast_node(ast_pair.ast.root)
+		if root == null:
+			continue
 		var tree := BlockSerializationTree.new(root, ast_pair.canvas_position)
 		trees.append(tree)
 	block_serialization_trees = trees
@@ -401,6 +421,8 @@ func update_from_ast_list(ast_list: ASTList):
 
 func _block_from_ast_node(ast_node: BlockAST.ASTNode) -> BlockSerialization:
 	if RawCode.is_raw_code_definition(ast_node.data):
+		if str(ast_node.raw_code).strip_edges().is_empty():
+			return null
 		var raw_block := BlockSerialization.new(RawCode.RAW_CODE_BLOCK_NAME)
 		raw_block.raw_code = ast_node.raw_code
 		return raw_block
@@ -415,7 +437,9 @@ func _block_from_ast_node(ast_node: BlockAST.ASTNode) -> BlockSerialization:
 
 	var children: Array[BlockSerialization]
 	for c in ast_node.children:
-		children.append(_block_from_ast_node(c))
+		var child_block := _block_from_ast_node(c)
+		if child_block != null:
+			children.append(child_block)
 	block.children = children
 
 	return block

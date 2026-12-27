@@ -56,12 +56,17 @@ class ASTNode:
 		if RawCode.is_raw_code_definition(data):
 			if raw_code.is_empty():
 				return ""
-			return RawCode.indent_source(raw_code, depth) + "\n"
+			var raw_code_text := RawCode.indent_source(raw_code, depth)
+			if raw_code_text.ends_with("\n") or raw_code_text.ends_with("\r"):
+				return raw_code_text
+			return raw_code_text + "\n"
 
 		var code: String = ""
 
 		# append code block
 		var code_block := _get_code_block()
+		while code_block.ends_with("\n") or code_block.ends_with("\r"):
+			code_block = code_block.substr(0, code_block.length() - 1)
 		code_block = code_block.indent("\t".repeat(depth))
 
 		code += code_block + "\n"
