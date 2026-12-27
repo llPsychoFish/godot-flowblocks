@@ -341,6 +341,49 @@ func test_failed_pre_save_sync_preserves_previous_consistent_state() -> void:
 	_free_fixture(fixture)
 
 
+func test_failed_pre_save_sync_can_be_retried_after_fixing_failure() -> void:
+	var fixture: Dictionary = await _make_fixture("Initial")
+	var generated_path: String = fixture["generated_path"]
+	var parameter_input = fixture["parameter_input"]
+	var panel = fixture["panel"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	var undo_redo: FakeEditorUndoRedo = fixture["undo_redo"]
+	var original_variables = block_script.variables
+
+	parameter_input._line_edit.text = "RetriedNewest"
+	block_script.variables = [VariableDefinition.new("_flowblocks_reserved", TYPE_INT)]
+	panel.sync_pending_changes_before_save()
+
+	assert_eq(undo_redo.create_count, 0, "Failed sync must not create an undo action.")
+	assert_true(panel._pre_save_retry_pending)
+	assert_string_contains(FileAccess.get_file_as_string(generated_path), "print('Initial')")
+	assert_eq(_serialized_log_text(fixture), "Initial")
+
+	await _await_frames(2)
+	var mark_unsaved_after_failure: int = panel.mark_unsaved_calls
+	assert_true(mark_unsaved_after_failure >= 1)
+
+	block_script.variables = original_variables
+	panel.sync_pending_changes_before_save()
+
+	assert_string_contains(
+		FileAccess.get_file_as_string(generated_path), "print('RetriedNewest')"
+	)
+	assert_false(FileAccess.get_file_as_string(generated_path).contains("print('Initial')"))
+	assert_string_contains(block_script.generated_script, "print('RetriedNewest')")
+	assert_eq(_serialized_log_text(fixture), "RetriedNewest")
+	assert_eq(parameter_input._line_edit.text, "RetriedNewest")
+	assert_eq(undo_redo.create_count, 1, "Retry must create exactly one undo action.")
+	assert_eq(undo_redo.commit_count, 1, "Retry must commit exactly one undo action.")
+	assert_false(panel._pre_save_retry_pending, "Successful retry must clear retry state.")
+	assert_eq(
+		panel.mark_unsaved_calls,
+		mark_unsaved_after_failure,
+		"Successful pre-save retry must not mark the scene unsaved."
+	)
+	_free_fixture(fixture)
+
+
 func test_pre_save_sync_undo_redo_restores_and_reapplies_state() -> void:
 	var fixture: Dictionary = await _make_fixture("Initial")
 	var generated_path: String = fixture["generated_path"]
