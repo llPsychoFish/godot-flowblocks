@@ -70,6 +70,23 @@ func set_parameter_values(raw_values: Dictionary):
 		parameter_input.set_raw_input(parameter_value)
 
 
+## Commits any pending parameter input edits. Returns true when any value changed.
+func flush_pending_edits(visited_blocks: Dictionary = {}) -> bool:
+	var committed := false
+	for parameter_name in _parameter_inputs_by_name:
+		var parameter_input: ParameterInput = _parameter_inputs_by_name[parameter_name]
+		if parameter_input == null:
+			continue
+		if parameter_input.has_method("flush_pending_edits"):
+			if parameter_input.flush_pending_edits():
+				committed = true
+		var snapped_block = parameter_input.get_snapped_block()
+		if snapped_block != null and snapped_block.has_method("_flush_pending_edits"):
+			if snapped_block._flush_pending_edits(visited_blocks):
+				committed = true
+	return committed
+
+
 func get_parameter_values() -> Dictionary:
 	var result: Dictionary
 

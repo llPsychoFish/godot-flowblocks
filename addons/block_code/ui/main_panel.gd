@@ -46,6 +46,10 @@ const EXPERIMENTAL_SETTING := "flowblocks/experimental"
 
 var _block_code_nodes: Array
 var _collapsed: bool = false
+var _save_sync_in_progress: bool = false
+var _save_requested_during_sync: bool = false
+var _pre_save_retry_pending: bool = false
+var _pre_save_confirmation_pending: bool = false
 
 var undo_redo: EditorUndoRedoManager:
 	set(value):
@@ -534,28 +538,95 @@ func _is_adoption_entry_available() -> bool:
 	return BlockCodePlugin.is_block_code_editable(_context.block_code_node)
 
 
+func _get_edited_scene_root_for_save() -> Node:
+	if EditorInterface.has_method("get_edited_scene_root"):
+		return EditorInterface.get_edited_scene_root()
+	return null
+
+
+func _scene_path_for_save() -> String:
+	var scene_node := _get_edited_scene_root_for_save()
+	return scene_node.scene_file_path if scene_node != null else ""
+
+
+func _is_block_code_editable_for_save() -> bool:
+	if _context == null or _context.block_code_node == null:
+		return false
+	if not EditorInterface.has_method("get_edited_scene_root"):
+		return false
+	return BlockCodePlugin.is_block_code_editable(_context.block_code_node)
+
+
+func _mark_scene_as_unsaved_safe() -> void:
+	if EditorInterface.has_method("mark_scene_as_unsaved"):
+		EditorInterface.mark_scene_as_unsaved()
+
+
+func _popup_dialog_centered_safe(dialog: Window) -> void:
+	if EditorInterface.has_method("popup_dialog_centered"):
+		EditorInterface.popup_dialog_centered(dialog)
+	else:
+		dialog.queue_free()
+
+
+func _get_undo_redo_for_save() -> Variant:
+	return undo_redo
+
+
 func save_script():
-	if _context.block_code_node == null:
+	if _save_sync_in_progress:
+		_save_requested_during_sync = true
+		return
+	if _context == null or _context.block_code_node == null:
 		print("No script loaded to save.")
 		return
-
-	var scene_node = EditorInterface.get_edited_scene_root()
-
-	if not BlockCodePlugin.is_block_code_editable(_context.block_code_node):
+	if not _is_block_code_editable_for_save():
 		print("Block code for {node} is not editable.".format({"node": _context.block_code_node}))
 		return
+	_commit_current_visual_state(false)
 
+
+## Synchronizes pending visual edits before Godot saves the edited scene.
+## Called from EditorPlugin._apply_changes(). Modal reporting is deferred until
+## after the save hook returns.
+func sync_pending_changes_before_save() -> void:
+	if _context == null or _context.block_code_node == null:
+		return
+	if _context.block_script == null:
+		return
+	if not _is_block_code_editable_for_save():
+		return
+	if _save_sync_in_progress:
+		_save_requested_during_sync = true
+		return
+
+	_save_sync_in_progress = true
+	_save_requested_during_sync = false
+	var flushed := false
+	if _block_canvas != null and _block_canvas.has_method("flush_pending_edits"):
+		flushed = bool(_block_canvas.flush_pending_edits())
+	var should_commit := flushed or _save_requested_during_sync or _pre_save_retry_pending
+	_save_requested_during_sync = false
+	if should_commit:
+		_commit_current_visual_state(true)
+	_save_sync_in_progress = false
+
+
+func _commit_current_visual_state(pre_save: bool) -> void:
+	var block_code_node = _context.block_code_node
 	var block_script: BlockScriptSerialization = _context.block_script
+	if block_code_node == null or block_script == null:
+		return
 	var ast_list = _block_canvas.generate_ast_list_from_current_window()
-	var scene_path: String = scene_node.scene_file_path if scene_node != null else ""
+	var scene_path := _scene_path_for_save()
 	if ScriptInheritancePlanner.is_legacy(block_script):
-		_migrate_legacy_script(_context.block_code_node, block_script, ast_list, scene_path)
+		_migrate_legacy_script(block_code_node, block_script, ast_list, scene_path, pre_save)
 		return
 	var result: Dictionary = ScriptCoexistenceApplier.commit_editor_with_undo(
-		_context.block_code_node, block_script, ast_list, scene_path, undo_redo, false
+		block_code_node, block_script, ast_list, scene_path, _get_undo_redo_for_save(), false
 	)
 	_handle_coexistence_save_result(
-		_context.block_code_node, block_script, ast_list, scene_path, result
+		block_code_node, block_script, ast_list, scene_path, result, pre_save
 	)
 
 
@@ -564,23 +635,99 @@ func _handle_coexistence_save_result(
 	block_script: BlockScriptSerialization,
 	ast_list,
 	scene_path: String,
-	result: Dictionary
+	result: Dictionary,
+	pre_save: bool = false
 ) -> void:
 	if bool(result.get("needs_confirmation", false)):
-		var dialog = ConfirmationDialog.new()
-		dialog.dialog_text = str(result.get("error_text", "The generated script contains manual edits. Replace it and keep a backup?"))
-		EditorInterface.popup_dialog_centered(dialog)
-		dialog.confirmed.connect(
-			_confirm_replace_generated_script.bind(
-				block_code_node, block_script, ast_list, scene_path
-			)
+		_handle_confirmation_needed(
+			block_code_node,
+			block_script,
+			ast_list,
+			scene_path,
+			str(result.get("error_text", "The generated script contains manual edits. Replace it and keep a backup?")),
+			false,
+			pre_save
 		)
-		dialog.canceled.connect(dialog.queue_free)
 		return
 	if not bool(result.get("ok", false)):
-		_show_save_errors(result)
+		_handle_save_failure(result, pre_save)
 		return
-	EditorInterface.mark_scene_as_unsaved()
+	_handle_save_success(pre_save)
+
+
+func _handle_confirmation_needed(
+	block_code_node: BlockCode,
+	block_script: BlockScriptSerialization,
+	ast_list,
+	scene_path: String,
+	message: String,
+	force_migration: bool,
+	pre_save: bool
+) -> void:
+	_pre_save_retry_pending = true
+	if pre_save:
+		call_deferred("_mark_scene_as_unsaved_safe")
+		if _pre_save_confirmation_pending:
+			return
+		_pre_save_confirmation_pending = true
+		call_deferred(
+			"_show_replace_confirmation",
+			block_code_node,
+			block_script,
+			ast_list,
+			scene_path,
+			message,
+			force_migration
+		)
+	else:
+		_show_replace_confirmation(
+			block_code_node,
+			block_script,
+			ast_list,
+			scene_path,
+			message,
+			force_migration
+		)
+
+
+func _show_replace_confirmation(
+	block_code_node: BlockCode,
+	block_script: BlockScriptSerialization,
+	ast_list,
+	scene_path: String,
+	message: String,
+	force_migration: bool
+) -> void:
+	var dialog = ConfirmationDialog.new()
+	dialog.dialog_text = message
+	_popup_dialog_centered_safe(dialog)
+	dialog.confirmed.connect(
+		_confirm_replace_generated_script.bind(
+			block_code_node, block_script, ast_list, scene_path, force_migration
+		)
+	)
+	dialog.canceled.connect(_on_replace_confirmation_canceled.bind(dialog))
+
+
+func _on_replace_confirmation_canceled(dialog: Window) -> void:
+	_pre_save_confirmation_pending = false
+	dialog.queue_free()
+
+
+func _handle_save_failure(result: Dictionary, pre_save: bool) -> void:
+	_pre_save_retry_pending = true
+	if pre_save:
+		call_deferred("_show_save_errors", result)
+		call_deferred("_mark_scene_as_unsaved_safe")
+	else:
+		_show_save_errors(result)
+
+
+func _handle_save_success(pre_save: bool) -> void:
+	_pre_save_retry_pending = false
+	_pre_save_confirmation_pending = false
+	if not pre_save:
+		_mark_scene_as_unsaved_safe()
 
 
 func _confirm_replace_generated_script(
@@ -590,12 +737,15 @@ func _confirm_replace_generated_script(
 	scene_path: String,
 	force_migration: bool = false
 ) -> void:
+	_pre_save_confirmation_pending = false
 	var result: Dictionary = ScriptCoexistenceApplier.commit_editor_with_undo(
-		block_code_node, block_script, ast_list, scene_path, undo_redo, true, GeneratedScriptIdentity.GENERATED_ROOT, "", force_migration
+		block_code_node, block_script, ast_list, scene_path, _get_undo_redo_for_save(), true, GeneratedScriptIdentity.GENERATED_ROOT, "", force_migration
 	)
 	if bool(result.get("ok", false)):
-		EditorInterface.mark_scene_as_unsaved()
+		_pre_save_retry_pending = false
+		_mark_scene_as_unsaved_safe()
 	else:
+		_pre_save_retry_pending = true
 		_show_save_errors(result)
 
 
@@ -612,14 +762,15 @@ func _show_save_errors(result: Dictionary) -> void:
 	dialog.dialog_text = "\n".join(messages)
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
-	EditorInterface.popup_dialog_centered(dialog)
+	_popup_dialog_centered_safe(dialog)
 
 
 func _migrate_legacy_script(
 	block_code_node: BlockCode,
 	block_script: BlockScriptSerialization,
 	ast_list,
-	scene_path: String
+	scene_path: String,
+	pre_save: bool = false
 ) -> void:
 	var unsafe := ScriptCoexistenceMigration.detect_unsafe_state(
 		block_code_node, block_script, scene_path
@@ -630,33 +781,31 @@ func _migrate_legacy_script(
 			"errors": unsafe.get("errors", []),
 			"error_text": str(unsafe.get("errors", [""]).front()) if unsafe.get("errors", []).size() > 0 else "Unsafe migration state.",
 		}
-		_show_save_errors(result)
+		_handle_save_failure(result, pre_save)
 		return
 	var migration_result: Dictionary = ScriptCoexistenceMigration.migrate_on_save(
 		block_code_node,
 		block_script,
 		ast_list,
 		scene_path,
-		undo_redo,
+		_get_undo_redo_for_save(),
 		false
 	)
 	if bool(migration_result.get("needs_confirmation", false)):
-		var dialog = ConfirmationDialog.new()
-		dialog.dialog_text = str(
-			migration_result.get("error_text", "The generated file contains manual edits. Replace it and keep a backup?")
+		_handle_confirmation_needed(
+			block_code_node,
+			block_script,
+			ast_list,
+			scene_path,
+			str(migration_result.get("error_text", "The generated file contains manual edits. Replace it and keep a backup?")),
+			true,
+			pre_save
 		)
-		EditorInterface.popup_dialog_centered(dialog)
-		dialog.confirmed.connect(
-			_confirm_replace_generated_script.bind(
-				block_code_node, block_script, ast_list, scene_path, true
-			)
-		)
-		dialog.canceled.connect(dialog.queue_free)
 		return
 	if bool(migration_result.get("ok", false)):
-		EditorInterface.mark_scene_as_unsaved()
+		_handle_save_success(pre_save)
 	else:
-		_show_save_errors(migration_result)
+		_handle_save_failure(migration_result, pre_save)
 
 
 func _save_legacy_script(block_script: BlockScriptSerialization, scene_node: Node) -> void:

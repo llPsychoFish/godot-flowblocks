@@ -100,6 +100,32 @@ func get_parameter_values() -> Dictionary:
 	return template_editor.get_parameter_values()
 
 
+## Commits any pending edits in this block and its snapped descendants.
+func flush_pending_edits() -> bool:
+	return _flush_pending_edits({})
+
+
+func _flush_pending_edits(visited_blocks: Dictionary) -> bool:
+	var instance_id := get_instance_id()
+	if visited_blocks.has(instance_id):
+		return false
+	visited_blocks[instance_id] = true
+
+	var committed := false
+	if template_editor != null and template_editor.has_method("flush_pending_edits"):
+		if template_editor.flush_pending_edits(visited_blocks):
+			committed = true
+
+	for snap in [child_snap, bottom_snap]:
+		if snap == null:
+			continue
+		var snapped_block = snap.get_snapped_block()
+		if snapped_block != null and snapped_block.has_method("_flush_pending_edits"):
+			if snapped_block._flush_pending_edits(visited_blocks):
+				committed = true
+	return committed
+
+
 ## Use the current BlockEditorContext components
 func refresh_context():
 	if _context and _block_extension:

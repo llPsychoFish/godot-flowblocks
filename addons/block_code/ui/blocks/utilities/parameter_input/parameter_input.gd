@@ -6,7 +6,6 @@ signal drag_started(offset: Vector2)
 const Constants = preload("res://addons/block_code/ui/constants.gd")
 const OptionData = preload("res://addons/block_code/code_generation/option_data.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
-const Option_Theme = preload("res://addons/block_code/ui/blocks/utilities/parameter_input/parameter_input.tscn::StyleBoxFlat_7m75r")
 
 signal modified
 
@@ -21,6 +20,7 @@ signal modified
 var default_value: Variant
 
 var _drag_start: Vector2 = Vector2.INF
+var _option_theme: StyleBoxFlat
 
 @onready var _background := %Background
 @onready var snap_point := %SnapPoint
@@ -196,23 +196,45 @@ func get_snapped_block() -> Block:
 	return snap_point.get_snapped_block()
 
 
-func _validate_and_submit_edit_text(line_edit: Node, type: Variant.Type):
+func _validate_and_submit_edit_text(line_edit: Node, type: Variant.Type) -> bool:
 	if not editable:
-		return
+		return false
 	if _last_submitted_text[line_edit] == line_edit.text:
-		return
+		return false
 	match type:
 		TYPE_FLOAT:
 			if not line_edit.text.is_valid_float():
 				line_edit.text = _last_submitted_text[line_edit]
-				return
+				return false
 		TYPE_INT:
 			if not line_edit.text.is_valid_int():
 				line_edit.text = _last_submitted_text[line_edit]
-				return
+				return false
 	_last_submitted_text[line_edit] = line_edit.text
 
 	modified.emit()
+	return true
+
+
+## Submits any pending text input values as if the user had pressed Enter or
+## moved focus away from each field. Returns true when a value was committed.
+func flush_pending_edits() -> bool:
+	if not is_node_ready() or not editable:
+		return false
+	var committed := false
+	if _validate_and_submit_edit_text(_line_edit, variant_type):
+		committed = true
+	if _validate_and_submit_edit_text(_x_line_edit, TYPE_FLOAT):
+		committed = true
+	if _validate_and_submit_edit_text(_y_line_edit, TYPE_FLOAT):
+		committed = true
+	if _validate_and_submit_edit_text(_v3_x_line_edit, TYPE_FLOAT):
+		committed = true
+	if _validate_and_submit_edit_text(_v3_y_line_edit, TYPE_FLOAT):
+		committed = true
+	if _validate_and_submit_edit_text(_v3_z_line_edit, TYPE_FLOAT):
+		committed = true
+	return committed
 
 
 func _on_line_edit_text_submitted(_new_text):
@@ -288,10 +310,11 @@ func _switch_input(node: Node):
 	_background.visible = node not in [_option_input, null]
 	_background.is_pointy_value = node == _bool_input
 	if option_data:
-		_option_input.add_theme_stylebox_override("focus", Option_Theme)
-		_option_input.add_theme_stylebox_override("hover", Option_Theme)
-		_option_input.add_theme_stylebox_override("pressed", Option_Theme)
-		_option_input.add_theme_stylebox_override("normal", Option_Theme)
+		var option_theme := _get_option_theme()
+		_option_input.add_theme_stylebox_override("focus", option_theme)
+		_option_input.add_theme_stylebox_override("hover", option_theme)
+		_option_input.add_theme_stylebox_override("pressed", option_theme)
+		_option_input.add_theme_stylebox_override("normal", option_theme)
 		var raw_input = get_raw_input()
 		var data = str_to_var("" if raw_input == null or raw_input is Block else raw_input)
 		if typeof(data):
@@ -305,6 +328,17 @@ func _switch_input(node: Node):
 			_background.is_pointy_value = variant_type == TYPE_BOOL
 			snap_point.visible = true
 			snap_point.variant_type = variant_type
+
+
+func _get_option_theme() -> StyleBoxFlat:
+	if _option_theme == null:
+		_option_theme = StyleBoxFlat.new()
+		_option_theme.bg_color = Color(1, 1, 1, 0.501961)
+		_option_theme.corner_radius_top_left = 5
+		_option_theme.corner_radius_top_right = 5
+		_option_theme.corner_radius_bottom_right = 5
+		_option_theme.corner_radius_bottom_left = 5
+	return _option_theme
 
 
 func _update_option_input(current_value: Variant = null):

@@ -534,6 +534,20 @@ func set_mouse_override(override: bool):
 		_mouse_override.mouse_default_cursor_shape = Control.CURSOR_ARROW
 
 
+## Commits any pending edits in the block canvas UI tree. Returns true when any
+## parameter input committed a new value.
+func flush_pending_edits() -> bool:
+	if _window == null:
+		return false
+	var committed := false
+	for child in _window.get_children():
+		var block := child as Block
+		if block != null and block.has_method("flush_pending_edits"):
+			if block.flush_pending_edits():
+				committed = true
+	return committed
+
+
 func generate_script_from_current_window() -> String:
 	return ScriptGenerator.generate_script(_current_ast_list, _context.block_script)
 

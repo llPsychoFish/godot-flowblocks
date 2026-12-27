@@ -119,6 +119,16 @@ func _ready():
 	_on_editor_inspector_edited_object_changed()
 
 
+func _apply_changes() -> void:
+	if main_panel == null or not is_instance_valid(main_panel):
+		return
+	if not main_panel.is_node_ready():
+		return
+	if not main_panel.has_method(&"sync_pending_changes_before_save"):
+		return
+	main_panel.sync_pending_changes_before_save()
+
+
 func _on_editor_inspector_edited_object_changed():
 	var edited_object = editor_inspector.get_edited_object()
 	var block_code_node = edited_object as BlockCode
