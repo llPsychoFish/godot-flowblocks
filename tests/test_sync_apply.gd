@@ -710,7 +710,7 @@ func test_sync_preserves_comment_and_blank_line_as_nonempty_raw_code() -> void:
 	_free_fixture(fixture)
 
 
-func test_sync_blank_line_only_raw_node_is_not_empty() -> void:
+func test_sync_blank_line_only_edit_creates_no_raw_block() -> void:
 	var fixture := _make_fixture(false, "Visual")
 	var generated_path: String = fixture["generated_path"]
 	var block_script: BlockScriptSerialization = fixture["block_script"]
@@ -724,25 +724,20 @@ func test_sync_blank_line_only_raw_node_is_not_empty() -> void:
 		block_code, SCENE_PATH, {"managed_root": TEST_ROOT}
 	)
 	assert_true(preview.get("ok", false), str(preview.get("errors", [])))
-	assert_eq(preview.get("raw_code_blocks", -1), 1)
+	assert_eq(preview.get("raw_code_blocks", -1), 0)
 	assert_eq(preview.get("matched_blocks", -1), 1)
 	var children: Array = preview["ast_list"].array[0].ast.root.children
-	assert_eq(children.size(), 2)
-	assert_true(RawCode.is_raw_code_definition(children[0].data))
-	assert_eq(children[0].raw_code, "\n")
-	assert_false(children[0].raw_code.is_empty())
-	assert_eq(str(children[1].data.name), "print")
+	assert_eq(children.size(), 1)
+	assert_eq(str(children[0].data.name), "print")
+	assert_false(RawCode.is_raw_code_definition(children[0].data))
 
 	var result: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
 		block_code, SCENE_PATH, null, {"managed_root": TEST_ROOT}
 	)
 	assert_true(result.get("ok", false), str(result.get("errors", [])))
 	var regenerated := _read_text(generated_path)
-	assert_string_contains(regenerated, "call(\"_flowblocks_on_ready\")\n\n\tprint('Visual')\n")
-	var raw_values: Array = []
+	assert_string_contains(regenerated, "call(\"_flowblocks_on_ready\")\n\tprint('Visual')\n")
 	for tree in block_script.block_serialization_trees:
 		for child in tree.root.children:
-			if RawCode.is_raw_code_name(str(child.name)):
-				raw_values.append(str(child.raw_code))
-	assert_eq(raw_values, ["\n"])
+			assert_false(RawCode.is_raw_code_name(str(child.name)))
 	_free_fixture(fixture)

@@ -294,6 +294,18 @@ static func _literal_type(token) -> String:
 	return ""
 
 
+static func _signed_number_literal_type(slice: Array) -> String:
+	if slice.size() != 2:
+		return ""
+	var sign_token = slice[0]
+	if sign_token.type != Tokenizer.TOKEN_OPERATOR or sign_token.text != "-":
+		return ""
+	var number_token = slice[1]
+	if number_token.type != Tokenizer.TOKEN_NUMBER:
+		return ""
+	return _literal_type(number_token)
+
+
 static func _is_managed_variable(
 	template: Template,
 	bindings: Dictionary,
@@ -538,6 +550,16 @@ static func _bind_placeholder(
 						parameter_name, candidate_slice, source_text, base_offset
 					))
 					continue
+		elif candidate_slice.size() == 2:
+			var signed_type := _signed_number_literal_type(candidate_slice)
+			if not signed_type.is_empty():
+				if _type_compatible(signed_type, expected_type):
+					var signed_binding := _make_span_binding(
+						parameter_name, candidate_slice, source_text, base_offset
+					)
+					signed_binding.token_type = Tokenizer.TOKEN_NUMBER
+					results.append(signed_binding)
+				continue
 
 		if literal_only:
 			continue

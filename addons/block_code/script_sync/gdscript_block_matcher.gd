@@ -42,6 +42,7 @@ class StatementMatchResult:
 	var errors: Array = []
 	var raw_code: String = ""
 	var raw_definition = null
+	var inline_comments: Array = []
 
 	func is_matched() -> bool:
 		return status == Catalog.STATUS_MATCHED
@@ -106,7 +107,8 @@ static func match_body(body_source: String, context: Dictionary = {}) -> BodyMat
 
 static func match_value(value_source: String, context: Dictionary = {}) -> StatementMatchResult:
 	BlocksCatalog.setup()
-	var verified := _verified_matches(value_source, context, Catalog.KIND_VALUE)
+	var normalized_source := _normalize_line_continuations(value_source)
+	var verified := _verified_matches(normalized_source, context, Catalog.KIND_VALUE)
 	var result := StatementMatchResult.new()
 	result.source = value_source
 	result.start_offset = 0
@@ -120,7 +122,11 @@ static func match_value(value_source: String, context: Dictionary = {}) -> State
 		result.status = Catalog.STATUS_MATCHED
 		result.template_id = match_result.template_id
 		result.block_name = match_result.block_name
-		result.bindings = _adjust_bindings(match_result.bindings, 0)
+		result.bindings = _remap_bindings(
+			match_result.bindings,
+			_offset_map_for_span(0, value_source.length()),
+			value_source
+		)
 		result.fixed_arguments = match_result.fixed_arguments.duplicate(true)
 		result.round_trip_verified = true
 		return result
@@ -236,15 +242,13 @@ static func _match_move_window(
 	var orig_end := _map_offset(map, last.end_offset)
 	var source_text := original_source.substr(orig_start, orig_end - orig_start)
 	var statement_count := 0
-	var has_trivia := false
 	var same_indent := true
+	var normalized := _normalized_move_source(window_nodes, original_source, map)
 	for node in window_nodes:
 		if node.kind == "statement":
 			statement_count += 1
 			if node.indent_width != first.indent_width:
 				same_indent = false
-		else:
-			has_trivia = true
 
 	var result := StatementMatchResult.new()
 	result.source = source_text
@@ -255,19 +259,22 @@ static func _match_move_window(
 	result.statement_count = statement_count
 	result.indent_text = _leading_whitespace(source_text)
 
-	if statement_count != 8 or has_trivia or not same_indent:
+	if statement_count != 8 or not same_indent:
 		result.status = Catalog.STATUS_UNSUPPORTED
 		result.message = "Move with Keys sequence did not match exactly."
 		return _attach_raw(result)
 
-	var verified := _verified_matches(source_text, context, Catalog.KIND_MULTILINE)
+	var verified := _verified_matches(str(normalized["source"]), context, Catalog.KIND_MULTILINE)
 	if verified["status"] == Catalog.STATUS_MATCHED:
 		var match_result: Catalog.MatchResult = verified["matches"][0]
 		result.status = Catalog.STATUS_MATCHED
 		result.template_id = match_result.template_id
 		result.block_name = match_result.block_name
-		result.bindings = _adjust_bindings(match_result.bindings, orig_start)
+		result.bindings = _remap_bindings(
+			match_result.bindings, normalized["offset_map"], original_source
+		)
 		result.fixed_arguments = match_result.fixed_arguments.duplicate(true)
+		result.inline_comments = normalized["comments"].duplicate()
 		result.round_trip_verified = true
 		return result
 	if verified["status"] == Catalog.STATUS_AMBIGUOUS:
@@ -282,6 +289,162 @@ static func _match_move_window(
 	return _attach_raw(result)
 
 
+static func _normalized_move_source(
+	window_nodes: Array,
+	original_source: String,
+	map: Array
+) -> Dictionary:
+	var normalized_source := ""
+	var offset_map: Array = []
+	var comments: Array = []
+	for node in window_nodes:
+		if node.kind == "comment":
+			comments.append_array(_comment_texts_from_tokens(node.tokens))
+			continue
+		if node.kind != "statement":
+			continue
+		var start := _map_offset(map, node.start_offset)
+		var end := _map_offset(map, node.own_end_offset)
+		var source_text := original_source.substr(start, end - start)
+		var stripped := _strip_comments_in_source(source_text)
+		var stripped_source := str(stripped["source"])
+		var normalized_statement := _normalize_move_statement_source(stripped_source)
+		normalized_source += normalized_statement
+		for index in range(normalized_statement.length()):
+			offset_map.append(start + index)
+		comments.append_array(stripped["comments"])
+	return {
+		"source": normalized_source,
+		"offset_map": offset_map,
+		"comments": comments,
+	}
+
+
+static func _normalize_line_continuations(source_text: String) -> String:
+	var tokenizer = Tokenizer.new()
+	var tokens: Array = tokenizer.tokenize(source_text)
+	if not tokenizer.errors.is_empty():
+		return source_text
+	var result := source_text
+	for index in range(tokens.size()):
+		var token = tokens[index]
+		if token.type != Tokenizer.TOKEN_OPERATOR or token.text != "\\":
+			continue
+		if index + 1 >= tokens.size():
+			continue
+		if tokens[index + 1].type != Tokenizer.TOKEN_NEWLINE:
+			continue
+		result = _replace_range_with_spaces(result, token.start_offset, token.end_offset)
+	return result
+
+
+static func _normalize_move_statement_source(source_text: String) -> String:
+	var body := source_text
+	var trailing_ending := ""
+	if body.ends_with("\r\n"):
+		trailing_ending = "\r\n"
+		body = body.substr(0, body.length() - 2)
+	elif body.ends_with("\n") or body.ends_with("\r"):
+		trailing_ending = body.substr(body.length() - 1, 1)
+		body = body.substr(0, body.length() - 1)
+	var tokenizer = Tokenizer.new()
+	var tokens: Array = tokenizer.tokenize(body)
+	if not tokenizer.errors.is_empty():
+		return body + trailing_ending
+	for index in range(tokens.size()):
+		var token = tokens[index]
+		var replace := false
+		if token.type == Tokenizer.TOKEN_NEWLINE:
+			replace = true
+		elif token.type == Tokenizer.TOKEN_OPERATOR and token.text == "\\":
+			if index + 1 < tokens.size() and tokens[index + 1].type == Tokenizer.TOKEN_NEWLINE:
+				replace = true
+		if replace:
+			body = _replace_range_with_spaces(body, token.start_offset, token.end_offset)
+	return body + trailing_ending
+
+
+static func _replace_range_with_spaces(source_text: String, start_offset: int, end_offset: int) -> String:
+	if end_offset <= start_offset:
+		return source_text
+	return (
+		source_text.substr(0, start_offset)
+		+ " ".repeat(end_offset - start_offset)
+		+ source_text.substr(end_offset)
+	)
+
+
+static func _strip_comments_in_source(source_text: String) -> Dictionary:
+	var comments: Array = []
+	var tokenizer = Tokenizer.new()
+	var tokens: Array = tokenizer.tokenize(source_text)
+	if not tokenizer.errors.is_empty():
+		return {"source": source_text, "comments": comments}
+	var result := ""
+	var cursor := 0
+	for token in tokens:
+		if token.type != Tokenizer.TOKEN_COMMENT:
+			continue
+		result += source_text.substr(cursor, token.start_offset - cursor)
+		result += " ".repeat(token.text.length())
+		cursor = token.end_offset
+		comments.append(token.text + "\n")
+	result += source_text.substr(cursor)
+	return {"source": result, "comments": comments}
+
+
+static func _comment_texts_from_tokens(tokens: Array) -> Array:
+	var comments: Array = []
+	for token in tokens:
+		if token.type == Tokenizer.TOKEN_COMMENT:
+			comments.append(token.text + "\n")
+	return comments
+
+
+static func _remap_bindings(
+	bindings: Dictionary,
+	offset_map: Array,
+	original_source: String
+) -> Dictionary:
+	var result: Dictionary = {}
+	for key in bindings:
+		result[key] = _remap_binding(bindings[key], offset_map, original_source)
+	return result
+
+
+static func _remap_binding(
+	binding: Catalog.Binding,
+	offset_map: Array,
+	original_source: String
+) -> Catalog.Binding:
+	var remapped_start := int(binding.start_offset)
+	var remapped_end := int(binding.end_offset)
+	if not offset_map.is_empty():
+		var start_index := clampi(int(binding.start_offset), 0, offset_map.size() - 1)
+		remapped_start = int(offset_map[start_index])
+		remapped_end = remapped_start
+		if int(binding.end_offset) > int(binding.start_offset):
+			var end_index := clampi(int(binding.end_offset) - 1, 0, offset_map.size() - 1)
+			remapped_end = int(offset_map[end_index]) + 1
+	var binding_source := original_source.substr(
+		remapped_start, maxi(0, remapped_end - remapped_start)
+	)
+	var adjusted := Catalog.Binding.new(
+		binding.name,
+		binding_source,
+		remapped_start,
+		remapped_end,
+		binding.token_type,
+		binding.value_template_id,
+		{}
+	)
+	for key in binding.nested_bindings:
+		adjusted.nested_bindings[key] = _remap_binding(
+			binding.nested_bindings[key], offset_map, original_source
+		)
+	return adjusted
+
+
 static func _match_simple_node(
 	node,
 	original_source: String,
@@ -291,7 +454,9 @@ static func _match_simple_node(
 	var orig_start := _map_offset(map, node.start_offset)
 	var orig_end := _map_offset(map, node.own_end_offset)
 	var source_text := original_source.substr(orig_start, orig_end - orig_start)
-	var verified := _verified_matches(source_text, context, Catalog.KIND_STATEMENT)
+	var stripped := _strip_comments_in_source(source_text)
+	var normalized_source := _normalize_line_continuations(str(stripped["source"]))
+	var verified := _verified_matches(normalized_source, context, Catalog.KIND_STATEMENT)
 	var status: StringName = verified["status"]
 
 	var result := StatementMatchResult.new()
@@ -307,8 +472,13 @@ static func _match_simple_node(
 		result.status = Catalog.STATUS_MATCHED
 		result.template_id = match_result.template_id
 		result.block_name = match_result.block_name
-		result.bindings = _adjust_bindings(match_result.bindings, orig_start)
+		result.bindings = _remap_bindings(
+			match_result.bindings,
+			_offset_map_for_span(orig_start, source_text.length()),
+			original_source
+		)
 		result.fixed_arguments = match_result.fixed_arguments.duplicate(true)
+		result.inline_comments = stripped["comments"].duplicate()
 		result.round_trip_verified = true
 		return result
 	if status == Catalog.STATUS_AMBIGUOUS:
@@ -339,8 +509,12 @@ static func _match_compound_node(
 	var full_source := original_source.substr(orig_start, orig_end - orig_start)
 	var header_orig_end := _map_offset(map, node.own_end_offset)
 	var header_source := original_source.substr(orig_start, header_orig_end - orig_start)
+	var stripped_header := _strip_comments_in_source(header_source)
+	var normalized_header := _normalize_line_continuations(str(stripped_header["source"]))
 
-	var verified := _verified_matches(header_source, context, Catalog.KIND_STATEMENT)
+	var verified := _verified_matches(
+		normalized_header, context, Catalog.KIND_STATEMENT
+	)
 	if verified["status"] != Catalog.STATUS_MATCHED:
 		return _unsupported_compound_result(
 			node,
@@ -351,14 +525,6 @@ static func _match_compound_node(
 
 	var header_match: Catalog.MatchResult = verified["matches"][0]
 	var children := _match_sibling_nodes(node.children, original_source, map, context)
-	for child in children:
-		if not child.is_matched():
-			return _unsupported_compound_result(
-				node,
-				original_source,
-				map,
-				"Compound statement contains unsupported content."
-			)
 
 	var result := StatementMatchResult.new()
 	result.status = Catalog.STATUS_MATCHED
@@ -369,8 +535,13 @@ static func _match_compound_node(
 	result.is_compound = true
 	result.template_id = header_match.template_id
 	result.block_name = header_match.block_name
-	result.bindings = _adjust_bindings(header_match.bindings, orig_start)
+	result.bindings = _remap_bindings(
+		header_match.bindings,
+		_offset_map_for_span(orig_start, header_source.length()),
+		original_source
+	)
 	result.fixed_arguments = header_match.fixed_arguments.duplicate(true)
+	result.inline_comments = stripped_header["comments"].duplicate()
 	result.children = children
 	result.statement_count = 1
 	for child in children:
@@ -873,6 +1044,13 @@ static func _quote_string(value: String) -> String:
 	escaped = escaped.replace(String.chr(12), "\\f")
 	escaped = escaped.replace(String.chr(11), "\\v")
 	return "'%s'" % escaped
+
+
+static func _offset_map_for_span(start_offset: int, length: int) -> Array:
+	var offset_map: Array = []
+	for index in range(length):
+		offset_map.append(start_offset + index)
+	return offset_map
 
 
 static func _adjust_bindings(bindings: Dictionary, base_offset: int) -> Dictionary:
