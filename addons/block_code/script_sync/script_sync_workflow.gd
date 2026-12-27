@@ -517,7 +517,6 @@ static func apply_sync(
 				)
 			children = conversion.nodes.duplicate()
 			for child in children:
-				_normalise_raw_nodes(child)
 				_count_nodes(child, counts)
 		var root_node := BlockAST.ASTNode.new()
 		root_node.data = _entry_definition_for_descriptor(descriptor, block_script)
@@ -889,19 +888,6 @@ static func _leading_whitespace(text: String) -> String:
 	while index < text.length() and (text[index] == " " or text[index] == "\t"):
 		index += 1
 	return text.substr(0, index)
-
-
-static func _normalise_raw_nodes(node) -> void:
-	if node == null:
-		return
-	if RawCode.is_raw_code_definition(node.data):
-		var raw := str(node.raw_code)
-		if raw.ends_with("\r\n"):
-			node.raw_code = raw.substr(0, raw.length() - 2)
-		elif raw.ends_with("\n") or raw.ends_with("\r"):
-			node.raw_code = raw.substr(0, raw.length() - 1)
-	for child in node.children:
-		_normalise_raw_nodes(child)
 
 
 static func _count_nodes(node, counts: Dictionary) -> void:

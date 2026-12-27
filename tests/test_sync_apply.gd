@@ -139,13 +139,14 @@ func _make_fixture(
 	text: String = "Visual",
 	second: String = "",
 	method_text: String = "",
+	node_class: String = "Node2D",
 ) -> Dictionary:
-	var block_script := BlockScriptSerialization.new("Node2D", [], [], "", 1)
+	var block_script := BlockScriptSerialization.new(node_class, [], [], "", 1)
 	var ast_list := _visual_ast_list(text, second, method_text)
 	block_script.update_from_ast_list(ast_list)
 	var root := Node.new()
 	root.name = "Root"
-	var target := Node2D.new()
+	var target: Node = ClassDB.instantiate(node_class)
 	target.name = "Player"
 	root.add_child(target)
 	target.owner = root
@@ -621,4 +622,127 @@ func test_sync_undo_then_sync_again_preserves_manual_edit() -> void:
 	assert_eq(_read_text(backup_path), edited)
 
 	undo_redo.free()
+	_free_fixture(fixture)
+
+
+func test_sync_move_with_keys_conversion_creates_no_empty_raw_blocks() -> void:
+	var fixture := _make_fixture(false, "Visual", "", "", "CharacterBody2D")
+	var generated_path: String = fixture["generated_path"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	var block_code: BlockCode = fixture["block_code"]
+	var move_code := (
+		"\tvar dir = Vector2()\n"
+		+ "\tdir.x += float(Input.is_key_pressed(OS.find_keycode_from_string(str('D'))))\n"
+		+ "\tdir.x -= float(Input.is_key_pressed(OS.find_keycode_from_string(str('A'))))\n"
+		+ "\tdir.y += float(Input.is_key_pressed(OS.find_keycode_from_string(str('S'))))\n"
+		+ "\tdir.y -= float(Input.is_key_pressed(OS.find_keycode_from_string(str('W'))))\n"
+		+ "\tdir = dir.normalized()\n"
+		+ "\tvelocity = dir*(Vector2(100.0, 100.0))\n"
+		+ "\tmove_and_slide()"
+	)
+	var original := _read_text(generated_path)
+	var edited := original.replace("\tprint('Visual')", move_code + "\n\tprint('Visual')")
+	assert_ne(edited, original)
+	_write_text(generated_path, edited)
+
+	var preview: Dictionary = ScriptSyncWorkflow.apply_sync(
+		block_code, SCENE_PATH, {"managed_root": TEST_ROOT}
+	)
+	assert_true(preview.get("ok", false), str(preview.get("errors", [])))
+	assert_eq(preview.get("raw_code_blocks", -1), 0)
+	assert_eq(preview.get("matched_blocks", -1), 2)
+	var children: Array = preview["ast_list"].array[0].ast.root.children
+	assert_eq(children.size(), 2)
+	assert_eq(str(children[0].data.name), "characterbody2d_move")
+	assert_eq(str(children[1].data.name), "print")
+	for child in children:
+		assert_false(RawCode.is_raw_code_definition(child.data))
+
+	var result: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code, SCENE_PATH, null, {"managed_root": TEST_ROOT}
+	)
+	assert_true(result.get("ok", false), str(result.get("errors", [])))
+	var regenerated := _read_text(generated_path)
+	assert_true(Identity.parse_header(regenerated).get("valid", false))
+	assert_string_contains(regenerated, "\tmove_and_slide()\n\tprint('Visual')\n")
+	assert_false(regenerated.contains("move_and_slide()\n\n"))
+	for tree in block_script.block_serialization_trees:
+		assert_false(RawCode.is_raw_code_name(str(tree.root.name)))
+		for child in tree.root.children:
+			assert_false(RawCode.is_raw_code_name(str(child.name)))
+	_free_fixture(fixture)
+
+
+func test_sync_preserves_comment_and_blank_line_as_nonempty_raw_code() -> void:
+	var fixture := _make_fixture(false, "Visual")
+	var generated_path: String = fixture["generated_path"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	var block_code: BlockCode = fixture["block_code"]
+	var edited := _read_text(generated_path).replace(
+		"\tprint('Visual')", "\t# note\n\n\tprint('Visual')"
+	)
+	_write_text(generated_path, edited)
+
+	var preview: Dictionary = ScriptSyncWorkflow.apply_sync(
+		block_code, SCENE_PATH, {"managed_root": TEST_ROOT}
+	)
+	assert_true(preview.get("ok", false), str(preview.get("errors", [])))
+	assert_eq(preview.get("raw_code_blocks", -1), 1)
+	assert_eq(preview.get("matched_blocks", -1), 1)
+	var children: Array = preview["ast_list"].array[0].ast.root.children
+	assert_eq(children.size(), 2)
+	assert_true(RawCode.is_raw_code_definition(children[0].data))
+	assert_eq(children[0].raw_code, "# note\n\n")
+	assert_eq(str(children[1].data.name), "print")
+
+	var result: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code, SCENE_PATH, null, {"managed_root": TEST_ROOT}
+	)
+	assert_true(result.get("ok", false), str(result.get("errors", [])))
+	var regenerated := _read_text(generated_path)
+	assert_string_contains(regenerated, "\t# note\n\n\tprint('Visual')\n")
+	var raw_values: Array = []
+	for tree in block_script.block_serialization_trees:
+		for child in tree.root.children:
+			if RawCode.is_raw_code_name(str(child.name)):
+				raw_values.append(str(child.raw_code))
+	assert_eq(raw_values, ["# note\n\n"])
+	_free_fixture(fixture)
+
+
+func test_sync_blank_line_only_raw_node_is_not_empty() -> void:
+	var fixture := _make_fixture(false, "Visual")
+	var generated_path: String = fixture["generated_path"]
+	var block_script: BlockScriptSerialization = fixture["block_script"]
+	var block_code: BlockCode = fixture["block_code"]
+	var edited := _read_text(generated_path).replace(
+		"\tprint('Visual')", "\n\tprint('Visual')"
+	)
+	_write_text(generated_path, edited)
+
+	var preview: Dictionary = ScriptSyncWorkflow.apply_sync(
+		block_code, SCENE_PATH, {"managed_root": TEST_ROOT}
+	)
+	assert_true(preview.get("ok", false), str(preview.get("errors", [])))
+	assert_eq(preview.get("raw_code_blocks", -1), 1)
+	assert_eq(preview.get("matched_blocks", -1), 1)
+	var children: Array = preview["ast_list"].array[0].ast.root.children
+	assert_eq(children.size(), 2)
+	assert_true(RawCode.is_raw_code_definition(children[0].data))
+	assert_eq(children[0].raw_code, "\n")
+	assert_false(children[0].raw_code.is_empty())
+	assert_eq(str(children[1].data.name), "print")
+
+	var result: Dictionary = ScriptSyncWorkflow.apply_sync_commit(
+		block_code, SCENE_PATH, null, {"managed_root": TEST_ROOT}
+	)
+	assert_true(result.get("ok", false), str(result.get("errors", [])))
+	var regenerated := _read_text(generated_path)
+	assert_string_contains(regenerated, "call(\"_flowblocks_on_ready\")\n\n\tprint('Visual')\n")
+	var raw_values: Array = []
+	for tree in block_script.block_serialization_trees:
+		for child in tree.root.children:
+			if RawCode.is_raw_code_name(str(child.name)):
+				raw_values.append(str(child.raw_code))
+	assert_eq(raw_values, ["\n"])
 	_free_fixture(fixture)
