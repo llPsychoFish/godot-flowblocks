@@ -601,3 +601,166 @@ func test_visual_source_generation_error_returns_error_without_comparison() -> v
 	assert_false(result["errors"].is_empty())
 	assert_eq(block_script.generated_script, "")
 	assert_eq(block_script.managed_function_baselines.size(), 0)
+
+
+func _move_function_source(with_legacy_blank: bool) -> String:
+	var lines := [
+		"func _physics_process_blocks(delta) -> void:",
+		"\tvar dir = Vector2()",
+		"\tdir.x += float(Input.is_key_pressed(OS.find_keycode_from_string(str('D'))))",
+		"\tdir.x -= float(Input.is_key_pressed(OS.find_keycode_from_string(str('A'))))",
+		"\tdir.y += float(Input.is_key_pressed(OS.find_keycode_from_string(str('S'))))",
+		"\tdir.y -= float(Input.is_key_pressed(OS.find_keycode_from_string(str('W'))))",
+		"\tdir = dir.normalized()",
+		"\tvelocity = dir*(Vector2(100.0, 100.0))",
+		"\tmove_and_slide()",
+	]
+	if with_legacy_blank:
+		lines.append("")
+	lines.append("\tprint('manual-save-test')")
+	return "\n".join(lines) + "\n"
+
+
+func test_legacy_blank_line_after_newline_template_is_unchanged() -> void:
+	var legacy_source := _move_function_source(true)
+	var visual_source := _move_function_source(false)
+	var block_script := _make_block_script_with_baselines(
+		legacy_source, [], ["_physics_process_blocks"]
+	)
+	var result := ScriptSyncCompare.compare(
+		legacy_source,
+		visual_source,
+		block_script,
+		[],
+		["_physics_process_blocks"],
+	)
+	assert_true(result["ok"])
+	var entry: Dictionary = result["functions"]["_physics_process_blocks"]
+	assert_eq(entry["classification"], ScriptSyncCompare.CLASS_UNCHANGED)
+	assert_eq(entry["baseline_hash"], entry["script_hash"])
+	assert_eq(entry["baseline_hash"], entry["visual_hash"])
+	assert_false(_diagnostic_codes(entry).has("baseline_stale"), str(_diagnostic_codes(entry)))
+
+
+func test_legacy_blank_line_compat_still_detects_real_edits() -> void:
+	var legacy_source := _move_function_source(true)
+	var visual_source := _move_function_source(false)
+	var block_script := _make_block_script_with_baselines(
+		legacy_source, [], ["_physics_process_blocks"]
+	)
+
+	# A real code edit is still detected.
+	var edited_source := legacy_source.replace("manual-save-test", "hand-edit")
+	var edited_result := ScriptSyncCompare.compare(
+		edited_source,
+		visual_source,
+		block_script,
+		[],
+		["_physics_process_blocks"],
+	)
+	assert_eq(
+		edited_result["functions"]["_physics_process_blocks"]["classification"],
+		ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED
+	)
+
+	# A blank line that does not come from a legacy newline template stays significant.
+	var baseline := _function_source("_ready_blocks", ["print('a')", "print('b')"])
+	var script_with_blank := _function_source("_ready_blocks", ["print('a')", "", "print('b')"])
+	var plain_block_script := _make_block_script_with_baselines(baseline, [], ["_ready_blocks"])
+	var blank_result := ScriptSyncCompare.compare(
+		script_with_blank,
+		baseline,
+		plain_block_script,
+		[],
+		["_ready_blocks"],
+	)
+	assert_eq(
+		blank_result["functions"]["_ready_blocks"]["classification"],
+		ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED
+	)
+
+
+func test_current_generated_script_added_blank_line_is_hand_edit() -> void:
+	var current_source := _move_function_source(false)
+	var script_with_blank := _move_function_source(true)
+	var block_script := _make_block_script_with_baselines(
+		current_source, [], ["_physics_process_blocks"]
+	)
+	var result := ScriptSyncCompare.compare(
+		script_with_blank,
+		current_source,
+		block_script,
+		[],
+		["_physics_process_blocks"],
+	)
+	var entry: Dictionary = result["functions"]["_physics_process_blocks"]
+	assert_eq(entry["classification"], ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED)
+
+
+func test_legacy_baseline_only_allows_existing_legacy_artifact() -> void:
+	var lines := [
+		"func _ready_blocks() -> void:",
+		"\tget_tree().change_scene_to_file('res://baseline.tscn')",
+		"",
+		"\tget_tree().change_scene_to_file('res://other.tscn')",
+		"\tprint('manual-save-test')",
+	]
+	var legacy_source := "\n".join(lines) + "\n"
+	var script_with_new_blank := legacy_source.replace(
+		"\tget_tree().change_scene_to_file('res://other.tscn')\n",
+		"\tget_tree().change_scene_to_file('res://other.tscn')\n\n"
+	)
+	var visual_source := legacy_source.replace(
+		"\tget_tree().change_scene_to_file('res://baseline.tscn')\n\n",
+		"\tget_tree().change_scene_to_file('res://baseline.tscn')\n"
+	)
+	assert_ne(script_with_new_blank, visual_source)
+	var block_script := _make_block_script_with_baselines(
+		legacy_source, [], ["_ready_blocks"]
+	)
+	var result := ScriptSyncCompare.compare(
+		script_with_new_blank,
+		visual_source,
+		block_script,
+		[],
+		["_ready_blocks"],
+	)
+	assert_eq(
+		result["functions"]["_ready_blocks"]["classification"],
+		ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED
+	)
+
+
+func test_legacy_compat_preserves_raw_code_blank_lines() -> void:
+	var lines := [
+		"func _ready_blocks() -> void:",
+		"\tvar raw_value = 1",
+		"",
+		"\tget_tree().change_scene_to_file('res://next.tscn')",
+		"",
+		"\tprint(raw_value)",
+	]
+	var legacy_source := "\n".join(lines) + "\n"
+	var script_without_raw_blank := legacy_source.replace(
+		"\tvar raw_value = 1\n\n",
+		"\tvar raw_value = 1\n"
+	)
+	var visual_source := legacy_source.replace(
+		"\tget_tree().change_scene_to_file('res://next.tscn')\n\n",
+		"\tget_tree().change_scene_to_file('res://next.tscn')\n"
+	)
+	assert_ne(script_without_raw_blank, visual_source)
+	var block_script := _make_block_script_with_baselines(
+		legacy_source, [], ["_ready_blocks"]
+	)
+	var result := ScriptSyncCompare.compare(
+		script_without_raw_blank,
+		visual_source,
+		block_script,
+		[],
+		["_ready_blocks"],
+	)
+	assert_eq(
+		result["functions"]["_ready_blocks"]["classification"],
+		ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED
+	)

@@ -11,6 +11,7 @@ const ScriptSyncWorkflow = preload("res://addons/block_code/script_sync/script_s
 const ASTList = preload("res://addons/block_code/code_generation/ast_list.gd")
 const BlockAST = preload("res://addons/block_code/code_generation/block_ast.gd")
 const BlockDefinition = preload("res://addons/block_code/code_generation/block_definition.gd")
+const BlocksCatalog = preload("res://addons/block_code/code_generation/blocks_catalog.gd")
 const Types = preload("res://addons/block_code/types/types.gd")
 
 const GENERATED_PATH := "user://phase4e4_saved_generated.gd"
@@ -33,11 +34,21 @@ func _statement_definition(name: StringName, code_template: String) -> BlockDefi
 	return definition
 
 
-func _visual_ast_list(text: String, custom_text: String = "") -> ASTList:
+func _visual_ast_list(
+	text: String,
+	custom_text: String = "",
+	with_legacy_block: bool = false,
+	with_current_switch_block: bool = false,
+) -> ASTList:
 	var print_def := _statement_definition(&"print", "print({text})")
 	var ast := BlockAST.new()
 	ast.root = BlockAST.ASTNode.new()
 	ast.root.data = _entry_definition(&"ready", "func _ready():")
+	if with_legacy_block or with_current_switch_block:
+		var switch_node := BlockAST.ASTNode.new()
+		switch_node.data = BlocksCatalog.get_block(&"switch_scene")
+		switch_node.arguments = {"file_path": "res://next.tscn"}
+		ast.root.children.append(switch_node)
 	var print_node := BlockAST.ASTNode.new()
 	print_node.data = print_def
 	print_node.arguments = {"text": text}
@@ -74,12 +85,18 @@ func _make_fixture(
 	visual_after_baseline: String = "",
 	with_custom_method: bool = false,
 	custom_after_baseline: String = "",
+	with_legacy_block: bool = false,
+	with_current_switch_block: bool = false,
 ) -> Dictionary:
 	_clean_generated_file()
+	if with_legacy_block or with_current_switch_block:
+		BlocksCatalog.setup()
 	var target := Node2D.new()
 	var block_script := BlockScriptSerialization.new("Node2D", [], [], "", 1)
 	var initial_custom := "Custom Visual" if with_custom_method else ""
-	block_script.update_from_ast_list(_visual_ast_list("Visual", initial_custom))
+	block_script.update_from_ast_list(
+		_visual_ast_list("Visual", initial_custom, with_legacy_block, with_current_switch_block)
+	)
 	block_script.generated_script_path = GENERATED_PATH
 	var block_code = BlockCode.new()
 	target.add_child(block_code)
@@ -96,6 +113,17 @@ func _make_fixture(
 	var visual = ScriptSyncCompare.generate_visual_source(block_script, context, ast_list)
 	assert_true(visual["ok"], str(visual.get("errors", [])))
 	var baseline_source := str(visual["source"])
+	if with_legacy_block:
+		var parsed_baseline := Identity.parse_header(baseline_source)
+		var clean_body := str(parsed_baseline.get("body", ""))
+		var legacy_body := clean_body.replace(
+			"\tget_tree().change_scene_to_file('res://next.tscn')\n",
+			"\tget_tree().change_scene_to_file('res://next.tscn')\n\n"
+		)
+		assert_ne(legacy_body, clean_body)
+		baseline_source = Identity.make_source(
+			legacy_body, str(parsed_baseline.get("source_id", ""))
+		)
 	block_script.generated_script = baseline_source
 	var parsed := Identity.parse_header(baseline_source)
 	block_script.generated_script_body_hash = str(parsed["body_hash"])
@@ -107,7 +135,9 @@ func _make_fixture(
 	if not visual_after_baseline.is_empty() or not custom_after_baseline.is_empty():
 		var visual_text := visual_after_baseline if not visual_after_baseline.is_empty() else "Visual"
 		var custom_text := custom_after_baseline if not custom_after_baseline.is_empty() else initial_custom
-		block_script.update_from_ast_list(_visual_ast_list(visual_text, custom_text))
+		block_script.update_from_ast_list(
+			_visual_ast_list(visual_text, custom_text, with_legacy_block, with_current_switch_block)
+		)
 
 	var saved_source := saved_source_override
 	if saved_source.is_empty():
@@ -254,6 +284,66 @@ func test_prepare_sync_mixed_ready_and_conflict_requires_review() -> void:
 	assert_eq(functions["custom_action"]["classification"], ScriptSyncCompare.CLASS_CONFLICT)
 	assert_eq(result["status"], ScriptSyncWorkflow.STATUS_REQUIRES_REVIEW)
 	assert_true(result["comparison"]["summary"]["has_conflicts"])
+	_free_fixture(fixture)
+
+
+func test_prepare_sync_legacy_generated_blank_line_is_not_a_conflict() -> void:
+	var fixture := _make_fixture("", "", false, "", true)
+	var result: Dictionary = ScriptSyncWorkflow.prepare_sync(
+		fixture["block_code"], SCENE_PATH
+	)
+	assert_true(result["ok"], str(result.get("errors", [])))
+	assert_eq(result["status"], ScriptSyncWorkflow.STATUS_NO_CHANGES)
+	var entry: Dictionary = result["comparison"]["functions"]["_ready_blocks"]
+	assert_eq(entry["classification"], ScriptSyncCompare.CLASS_UNCHANGED)
+	var diagnostic_codes: Array = []
+	for diagnostic in entry["diagnostics"]:
+		diagnostic_codes.append(str(diagnostic.get("code", "")))
+	assert_false(diagnostic_codes.has("baseline_stale"), str(diagnostic_codes))
+
+	var preview: Dictionary = ScriptSyncWorkflow.apply_sync(
+		fixture["block_code"], SCENE_PATH, {"managed_root": "user://"}
+	)
+	assert_true(preview.get("ok", false), str(preview.get("errors", [])))
+	assert_ne(str(preview.get("error_code", "")), "visual_changes_pending")
+	_free_fixture(fixture)
+
+
+func test_prepare_sync_legacy_generated_script_still_detects_hand_edit() -> void:
+	var fixture := _make_fixture("", "", false, "", true)
+	var saved_source := str(fixture["saved_source"])
+	var edited := saved_source.replace("print('Visual')", "print('Hand Edit')")
+	assert_ne(edited, saved_source)
+	_write_text(GENERATED_PATH, edited)
+	var result: Dictionary = ScriptSyncWorkflow.prepare_sync(
+		fixture["block_code"], SCENE_PATH
+	)
+	assert_true(result["ok"], str(result.get("errors", [])))
+	assert_eq(result["status"], ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT)
+	assert_eq(
+		result["comparison"]["functions"]["_ready_blocks"]["classification"],
+		ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED
+	)
+	_free_fixture(fixture)
+
+
+func test_prepare_sync_current_generated_script_added_blank_is_hand_edit() -> void:
+	var fixture := _make_fixture("", "", false, "", false, true)
+	var saved_source := str(fixture["saved_source"])
+	var switch_line := "\tget_tree().change_scene_to_file('res://next.tscn')\n"
+	assert_string_contains(saved_source, switch_line + "\tprint('Visual')")
+	var edited := saved_source.replace(switch_line, switch_line + "\n")
+	assert_ne(edited, saved_source)
+	_write_text(GENERATED_PATH, edited)
+	var result: Dictionary = ScriptSyncWorkflow.prepare_sync(
+		fixture["block_code"], SCENE_PATH
+	)
+	assert_true(result["ok"], str(result.get("errors", [])))
+	assert_eq(result["status"], ScriptSyncWorkflow.STATUS_READY_FOR_IMPORT)
+	assert_eq(
+		result["comparison"]["functions"]["_ready_blocks"]["classification"],
+		ScriptSyncCompare.CLASS_SCRIPT_ONLY_CHANGED
+	)
 	_free_fixture(fixture)
 
 
