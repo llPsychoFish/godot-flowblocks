@@ -54,6 +54,8 @@ func _enter_tree():
 	main_panel.script_window_requested.connect(script_window_requested)
 	main_panel.undo_redo = get_undo_redo()
 	block_code_button = add_control_to_bottom_panel(main_panel, _get_plugin_name())
+	if not resource_saved.is_connected(_on_resource_saved):
+		resource_saved.connect(_on_resource_saved)
 	block_inspector_plugin = BlockInspectorPlugin.new()
 	add_inspector_plugin(block_inspector_plugin)
 
@@ -93,6 +95,8 @@ func script_window_requested(script: String):
 
 
 func _exit_tree():
+	if resource_saved.is_connected(_on_resource_saved):
+		resource_saved.disconnect(_on_resource_saved)
 	remove_translation_parser_plugin(_tx_parser_plugin)
 	remove_inspector_plugin(block_inspector_plugin)
 
@@ -127,6 +131,16 @@ func _apply_changes() -> void:
 	if not main_panel.has_method(&"sync_pending_changes_before_save"):
 		return
 	main_panel.sync_pending_changes_before_save()
+
+
+func _on_resource_saved(resource: Resource) -> void:
+	if main_panel == null or not is_instance_valid(main_panel):
+		return
+	if not main_panel.is_node_ready():
+		return
+	if not main_panel.has_method(&"on_editor_resource_saved"):
+		return
+	main_panel.on_editor_resource_saved(resource)
 
 
 func _on_editor_inspector_edited_object_changed():

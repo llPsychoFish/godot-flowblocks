@@ -171,6 +171,29 @@ func _refresh_generated_status() -> void:
 	_generated_status_label.visible = not status.is_empty()
 
 
+## Refreshes only the generated-script UI state. This reads the saved file and
+## changes labels and tooltips. It does not touch the workspace, undo history,
+## or the scene dirty state.
+func refresh_generated_status() -> void:
+	_update_sync_button_state()
+	_refresh_generated_status()
+	_update_attached_script_ui()
+
+
+func on_editor_resource_saved(resource: Resource) -> void:
+	if resource == null:
+		return
+	var saved_path := str(resource.resource_path)
+	if saved_path.is_empty():
+		return
+	if _context == null or _context.block_script == null:
+		return
+	var generated_path := str(_context.block_script.get("generated_script_path"))
+	if generated_path.is_empty() or saved_path != generated_path:
+		return
+	refresh_generated_status()
+
+
 func _is_sync_entry_available_with_status() -> bool:
 	return _is_sync_entry_available()
 

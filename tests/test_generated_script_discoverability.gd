@@ -216,6 +216,163 @@ class DiscoverabilityPanelProbe:
 		return _context.block_code_node != null
 
 
+class StatusRefreshPanelProbe:
+	extends "res://addons/block_code/ui/main_panel.gd"
+	var mark_unsaved_calls: int = 0
+	var undo_redo_stub = null
+
+	func _is_sync_entry_available() -> bool:
+		return _context != null and _context.block_code_node != null
+
+	func _is_adoption_entry_available() -> bool:
+		return _context != null and _context.block_code_node != null
+
+	func _mark_scene_as_unsaved_safe() -> void:
+		mark_unsaved_calls += 1
+
+	func _get_undo_redo_for_save() -> Variant:
+		return undo_redo_stub
+
+
+class CountingUndoRedo:
+	extends RefCounted
+	var create_count: int = 0
+
+	func create_action(
+		_name: String, _merge_mode := UndoRedo.MERGE_DISABLE, _context: Object = null
+	) -> void:
+		create_count += 1
+
+
+func _make_status_refresh_fixture() -> Dictionary:
+	var generated_path := TEST_ROOT + "player_root_refresh_blocks.gd"
+	var source := Identity.make_source("extends Node2D\n", SCENE_PATH + "::.")
+	_write_text(generated_path, source)
+	var setup := _make_node_with_block_code(SCENE_PATH, "Player", generated_path, SCENE_PATH + "::.")
+	var panel = StatusRefreshPanelProbe.new()
+	var context := BlockEditorContext.new()
+	var status_label := Label.new()
+	var sync_button := Button.new()
+	var open_generated_button := Button.new()
+	var show_in_filesystem_button := Button.new()
+	panel._context = context
+	panel._generated_status_label = status_label
+	panel._sync_from_gdscript_button = sync_button
+	panel._open_generated_script_button = open_generated_button
+	panel._show_in_filesystem_button = show_in_filesystem_button
+	panel.undo_redo_stub = CountingUndoRedo.new()
+	context.block_code_node = setup[1]
+	panel.refresh_generated_status()
+	var resource := Resource.new()
+	resource.resource_path = generated_path
+	return {
+		"root": setup[0],
+		"block_code": setup[1],
+		"block_script": setup[2],
+		"panel": panel,
+		"context": context,
+		"label": status_label,
+		"sync_button": sync_button,
+		"open_button": open_generated_button,
+		"show_button": show_in_filesystem_button,
+		"resource": resource,
+		"path": generated_path,
+		"source": source,
+	}
+
+
+func _free_status_refresh_fixture(fixture: Dictionary) -> void:
+	var context = fixture["context"]
+	if context.block_code_node == fixture["block_code"]:
+		context.block_code_node = null
+	var panel = fixture["panel"]
+	if panel != null:
+		panel.free()
+	for key in ["label", "sync_button", "open_button", "show_button"]:
+		var control = fixture[key]
+		if control != null:
+			control.free()
+	var root = fixture["root"]
+	if root != null:
+		root.free()
+
+
+func test_saved_generated_script_refreshes_edited_by_hand_indicator() -> void:
+	var fixture := _make_status_refresh_fixture()
+	var panel = fixture["panel"]
+	var label: Label = fixture["label"]
+	var sync_button: Button = fixture["sync_button"]
+	var path: String = fixture["path"]
+	var source: String = fixture["source"]
+	assert_false(label.text.contains("edited by hand"), label.text)
+	assert_false(sync_button.tooltip_text.contains("edited by hand"), sync_button.tooltip_text)
+
+	var edited := source + "# hand edit\n"
+	_write_text(path, edited)
+	panel.on_editor_resource_saved(fixture["resource"])
+	assert_true(label.visible)
+	assert_string_contains(label.text, "edited by hand")
+	assert_string_contains(sync_button.tooltip_text, "edited by hand")
+	assert_eq(FileAccess.get_file_as_string(path), edited)
+
+	_write_text(path, source)
+	panel.on_editor_resource_saved(fixture["resource"])
+	assert_false(label.text.contains("edited by hand"), label.text)
+	assert_false(sync_button.tooltip_text.contains("edited by hand"))
+	assert_string_contains(label.text, "player_root_refresh_blocks.gd")
+	_free_status_refresh_fixture(fixture)
+
+
+func test_saved_unrelated_resource_does_not_refresh_generated_indicator() -> void:
+	var fixture := _make_status_refresh_fixture()
+	var panel = fixture["panel"]
+	var label: Label = fixture["label"]
+	var path: String = fixture["path"]
+	var edited := str(fixture["source"]) + "# hand edit\n"
+	_write_text(path, edited)
+	var other_resource := Resource.new()
+	other_resource.resource_path = TEST_ROOT + "other_script.gd"
+	panel.on_editor_resource_saved(other_resource)
+	assert_false(label.text.contains("edited by hand"), label.text)
+	_free_status_refresh_fixture(fixture)
+
+
+func test_status_refresh_has_no_undo_dirty_or_workspace_side_effects() -> void:
+	var fixture := _make_status_refresh_fixture()
+	var panel = fixture["panel"]
+	var block_script = fixture["block_script"]
+	var context = fixture["context"]
+	var path: String = fixture["path"]
+	var edited := str(fixture["source"]) + "# hand edit\n"
+	_write_text(path, edited)
+	var inline_before: String = block_script.generated_script
+	var hash_before: String = block_script.generated_script_body_hash
+	var baselines_before: Array = block_script.managed_function_baselines.duplicate()
+	var trees_before: Array = block_script.block_serialization_trees.duplicate()
+	var context_changes := [0]
+	context.changed.connect(func(): context_changes[0] += 1)
+
+	panel.on_editor_resource_saved(fixture["resource"])
+	assert_string_contains(fixture["label"].text, "edited by hand")
+	assert_eq(panel.mark_unsaved_calls, 0)
+	assert_eq(panel.undo_redo_stub.create_count, 0)
+	assert_eq(context_changes[0], 0)
+	assert_eq(FileAccess.get_file_as_string(path), edited)
+	assert_eq(block_script.generated_script, inline_before)
+	assert_eq(block_script.generated_script_body_hash, hash_before)
+	assert_eq(block_script.managed_function_baselines, baselines_before)
+	assert_eq(block_script.block_serialization_trees, trees_before)
+	_free_status_refresh_fixture(fixture)
+
+
+func test_editor_plugin_connects_resource_saved_to_status_refresh() -> void:
+	var plugin_text := FileAccess.get_file_as_string(
+		"res://addons/block_code/block_code_plugin.gd"
+	)
+	assert_string_contains(plugin_text, "resource_saved.connect(_on_resource_saved)")
+	assert_string_contains(plugin_text, "main_panel.on_editor_resource_saved(resource)")
+
+
 func test_selection_change_and_clear_updates_buttons_and_status() -> void:
 	var panel = DiscoverabilityPanelProbe.new()
 	var context := BlockEditorContext.new()
